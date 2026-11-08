@@ -31,7 +31,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='bhavarth',
-    maintainer_email='bhavarthkokane25@gmail.com',
+    maintainer_email='bhavarthkokane257@gmail.com',
     description='City-block Gazebo scenario for the human-follow drone',
     license='BSD-3-Clause',
     entry_points={

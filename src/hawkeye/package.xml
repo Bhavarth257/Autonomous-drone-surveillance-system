@@ -8,7 +8,7 @@
     120 Hz IMM (CV/CT/CAES) + 30 Hz YOLOv8n + IVHE ego-motion compensation.
     Outputs estimated target state in image space for the target_estimator.
   </description>
-  <maintainer email="bhavarthkokane25@gmail.com">bhavarth</maintainer>
+  <maintainer email="bhavarthkokane257@gmail.com">bhavarth</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_python</buildtool_depend>

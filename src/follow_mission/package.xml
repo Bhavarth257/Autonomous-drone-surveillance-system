@@ -4,7 +4,7 @@
   <name>follow_mission</name>
   <version>0.1.0</version>
   <description>Mission state machine for the autonomous human-follow drone</description>
-  <maintainer email="bhavarthkokane25@gmail.com">bhavarth</maintainer>
+  <maintainer email="bhavarthkokane257@gmail.com">bhavarth</maintainer>
   <license>BSD-3-Clause</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>

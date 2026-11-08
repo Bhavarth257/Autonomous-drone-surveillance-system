@@ -14,7 +14,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='bhavarth',
-    maintainer_email='bhavarthkokane25@gmail.com',
+    maintainer_email='bhavarthkokane257@gmail.com',
     description='HAWKEYE multi-rate visual UAV tracker',
     license='MIT',
     tests_require=['pytest'],

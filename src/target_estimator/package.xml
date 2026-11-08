@@ -8,7 +8,7 @@
     Pipeline: depth from bounding-box width → back-projection → IVHE rotation →
     NED velocity via finite-diff IIR low-pass.
   </description>
-  <maintainer email="bhavarthkokane25@gmail.com">bhavarth</maintainer>
+  <maintainer email="bhavarthkokane257@gmail.com">bhavarth</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
