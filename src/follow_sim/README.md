@@ -8,7 +8,8 @@ City-block Gazebo scenario for the human-follow drone (PX4 v1.17, Gazebo Harmoni
 cd ~/Autonomous_Stack
 colcon build --symlink-install
 source install/setup.bash
-ros2 launch follow_sim sim.launch.py            # gui:=true teleop:=true qgc:=false
+# optional args: gui:=true teleop:=true qgc:=false mission:=true
+ros2 launch follow_sim sim.launch.py
 ```
 
 `teleop:=true` opens a terminal for driving the target human:
@@ -45,9 +46,14 @@ Run it by hand with `ros2 run follow_sim human_teleop`.
 ## Checks
 
 ```bash
-python3 -m pytest src/follow_sim/test          # geo, GPS noise statistics, teleop keys
-python3 tools/check_phase1.py                  # live: hover, camera frame, human drive, GPS error
-python3 tools/smoke_test_offboard.py           # live: offboard takeoff/hold/land
+# unit tests: geodesy, GPS noise statistics, teleop keys
+python3 -m pytest src/follow_sim/test
+
+# live: hover, camera frame, human drive, GPS error
+python3 tools/check_phase1.py
+
+# live: offboard takeoff / hold / land
+python3 tools/smoke_test_offboard.py
 ```
 
 ## Notes

@@ -23,20 +23,18 @@ Design and requirements: [docs/design/human_follow_design.md](docs/design/human_
 
 ## Layout
 
-```
-src/
-  follow_sim/        Gazebo world (generated from config/city_map.yaml), drone + gimbal model,
-                     target human with keyboard teleop, phone-GPS simulator, distractor people
-  follow_mission/    Mission state machine (C++)
-  follow_msgs/       Messages: TargetState, MissionState
-  control_node/      Setpoint forwarding with PX4 offboard heartbeat and hover failsafe; vehicle commands
-  hawkeye/           YOLOv8 person detection + IMM tracking (Phase 4)
-  target_estimator/  Pixel detection → 3D position (Phase 4)
-  px4_msgs/          PX4 v1.17 message definitions
-  launch/            Legacy single-vehicle launch
-tools/               Live acceptance checks and helpers
-docs/                Design documents
-```
+| Folder | What's in it |
+|---|---|
+| `src/follow_sim/` | Gazebo world (generated from `config/city_map.yaml`), drone and gimbal model, keyboard-driven target human, phone-GPS simulator, distractor people |
+| `src/follow_mission/` | Mission state machine (C++) |
+| `src/follow_msgs/` | Messages: `TargetState`, `MissionState` |
+| `src/control_node/` | Setpoint forwarding with PX4 offboard heartbeat and hover failsafe; vehicle commands |
+| `src/hawkeye/` | YOLOv8 person detection and IMM tracking (Phase 4) |
+| `src/target_estimator/` | Pixel detection → 3D position (Phase 4) |
+| `src/px4_msgs/` | PX4 v1.17 message definitions |
+| `src/launch/` | Legacy single-vehicle launch |
+| `tools/` | Live acceptance checks and helpers |
+| `docs/` | Design documents |
 
 ## Prerequisites
 
@@ -51,14 +49,20 @@ cd ~/Autonomous_Stack
 colcon build --symlink-install
 source install/setup.bash
 
-ros2 launch follow_sim sim.launch.py          # Gazebo + PX4 + bridges + mission manager + teleop window
+# Gazebo + PX4 + bridges + mission manager + teleop window
+ros2 launch follow_sim sim.launch.py
 ```
 
 In a second terminal (after the same `source`):
 
 ```bash
-ros2 service call /mission/start  std_srvs/srv/Trigger   # take off and go to the human
-ros2 service call /mission/return std_srvs/srv/Trigger   # come home and land
+# take off and go to the human
+ros2 service call /mission/start std_srvs/srv/Trigger
+
+# come home and land
+ros2 service call /mission/return std_srvs/srv/Trigger
+
+# watch the flight stage
 ros2 topic echo /mission/state --field state_name
 ```
 
@@ -69,10 +73,17 @@ More detail: [src/follow_sim/README.md](src/follow_sim/README.md)
 ## Tests
 
 ```bash
-python3 -m pytest src/follow_sim/test                  # geodesy, GPS noise statistics, teleop keys
-colcon test --packages-select follow_mission           # motion and geometry unit tests
-python3 tools/check_phase1.py                          # live: hover, camera, human drive, GPS error
-python3 tools/check_phase2.py                          # live: full mission (close human_teleop first)
+# unit tests: geodesy, GPS noise statistics, teleop keys
+python3 -m pytest src/follow_sim/test
+
+# unit tests: motion and geometry
+colcon test --packages-select follow_mission
+
+# live (simulation running): hover, camera, human drive, GPS error
+python3 tools/check_phase1.py
+
+# live: full mission (close human_teleop first)
+python3 tools/check_phase2.py
 ```
 
 ## Third-party assets

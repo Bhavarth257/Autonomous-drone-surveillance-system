@@ -29,27 +29,32 @@ NVIDIA Jetson later.
 ## Architecture
 
 ```
- Gazebo Harmonic ── x500_depth (RGB + depth) ── PX4 SITL v1.17 ── uXRCE-DDS ── ROS 2
-   │  target human (keyboard, GPS sensor)
-   │  distractor people (scripted)
-   ▼
- human_teleop ─► gz velocity cmd          target_gps_sim ─► /target/gps (noisy)
+Gazebo Harmonic
+  x500_follow (gimbal RGB + depth)  <->  PX4 SITL v1.17
+  target human (keyboard)                    |
+  distractor people                     uXRCE-DDS
+        |                                    |
+        +---------------- ROS 2 -------------+
 
- map_server (building footprints → 3D occupancy)
- local_map  (depth camera → rolling voxel grid)
-        │
- global_planner (3D time-weighted A* → smoothed, time-parameterised trajectory)
-        │
- perception: hawkeye (YOLO person) → ground-ray projection → multi-person tracker
-             → target_selector (GPS gate + appearance re-ID)
-        │
- mission_manager (state machine, 20 Hz offboard heartbeat)
-   IDLE → TAKEOFF → TRANSIT → ACQUIRE → FOLLOW ⇄ ORBIT
-                                 ↘ LOST(15 s) → SEARCH(spiral) → RTL → LAND
-        │
- control_node / command_node ─► PX4
-        │
- dashboard (localhost web UI over WebSocket)
+human_teleop    -> target velocity command
+target_gps_sim  -> /target/gps (noisy), /target/ground_truth
+
+map_server      building footprints -> 3D occupancy      (Phase 3)
+local_map       depth camera -> rolling voxel grid        (Phase 3)
+global_planner  time-weighted 3D A* -> smooth trajectory  (Phase 3)
+
+perception      YOLO person -> ground-ray projection      (Phase 4)
+                -> multi-person tracker
+                -> target selector (GPS gate + re-ID)
+
+mission_manager state machine, 20 Hz setpoints
+  IDLE > TAKEOFF > TRANSIT > DESCEND > FOLLOW <> ORBIT
+  LOST (15 s) > SEARCH (spiral) ; RETURN > LANDING
+        |
+control_node    offboard heartbeat + hover failsafe -> PX4
+command_node    arm / offboard / land               -> PX4
+
+dashboard       localhost web UI                          (Phase 7)
 ```
 
 ## Packages
