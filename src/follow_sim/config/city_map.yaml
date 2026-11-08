@@ -1,0 +1,56 @@
+# City-block scenario: single source of truth for the Gazebo world
+# (gen_world -> worlds/city_block.sdf) and the planner's known map.
+#
+# World frame is Gazebo ENU: x = East, y = North, z = Up, metres.
+# The launch pad sits at the origin; PX4 home = pad.
+
+world_name: city_block
+
+# Geodetic anchor of the ENU origin (PX4 default SITL location, Zurich)
+origin:
+  lat_deg: 47.397971057728974
+  lon_deg: 8.546163739800146
+  alt_m: 0.0
+
+pad:
+  x: 0.0
+  y: 0.0
+  size: 4.0
+
+drone_spawn: {x: 0.0, y: 0.0, z: 0.1, yaw: 0.0}
+
+target_spawn: {x: 150.0, y: 5.0, yaw: 3.14159}
+
+# 3x3 grid of 24 m blocks, 20 m streets. Columns x = 30 / 74 / 118,
+# rows y = -44 / 0 / 44. Mixed heights so the planner must choose between
+# flying over (low) and around (tall).
+buildings:
+  - {name: b_sw,     x: 30.0,  y: -44.0, sx: 24.0, sy: 24.0, h: 18.0}
+  - {name: b_w,      x: 30.0,  y: 0.0,   sx: 24.0, sy: 24.0, h: 35.0}
+  - {name: b_nw,     x: 30.0,  y: 44.0,  sx: 24.0, sy: 10.0, h: 8.0}
+  - {name: b_s,      x: 74.0,  y: -44.0, sx: 24.0, sy: 24.0, h: 12.0}
+  - {name: b_c,      x: 74.0,  y: 0.0,   sx: 24.0, sy: 24.0, h: 6.0}
+  - {name: b_n,      x: 74.0,  y: 44.0,  sx: 24.0, sy: 24.0, h: 40.0}
+  - {name: b_se,     x: 118.0, y: -44.0, sx: 24.0, sy: 24.0, h: 25.0}
+  - {name: b_e1,     x: 112.0, y: -6.0,  sx: 12.0, sy: 12.0, h: 20.0}
+  - {name: b_e2,     x: 124.0, y: 6.0,   sx: 12.0, sy: 12.0, h: 15.0}
+  - {name: b_ne,     x: 118.0, y: 44.0,  sx: 24.0, sy: 24.0, h: 10.0}
+
+# Distractor people (never followed). Waypoints form a closed loop.
+#
+# pedestrians: animated Gazebo actors on a fixed script. Not in Gazebo pose
+#   topics; positions follow from script + sim time. (Fuel's "Male visitor"
+#   skin hangs the gz server once a camera renders it; don't use it.)
+pedestrians:
+  - {name: ped_ns_west, speed: 1.2, waypoints: [[52.0, -60.0], [52.0, 60.0]]}
+  - {name: ped_ew_mid,  speed: 1.0, waypoints: [[10.0, 22.0], [140.0, 22.0]]}
+  - {name: ped_ns_east, speed: 1.4, waypoints: [[96.0, 60.0], [96.0, -60.0]]}
+  - {name: ped_loop,    speed: 1.1, waypoints: [[140.0, -8.0], [160.0, -8.0], [160.0, 18.0], [140.0, 18.0]]}
+  - {name: ped_cross,   speed: 1.3, waypoints: [[145.0, 0.0], [165.0, 10.0]]}
+
+# walkers: static-mesh people driven by pedestrian_driver (VelocityControl),
+#   with ground-truth odometry on /model/<name>/odometry.
+#   mesh: walking_person (same as the target!) | casual_female
+walkers:
+  - {name: lookalike,     mesh: walking_person, speed: 1.3, waypoints: [[135.0, -20.0], [165.0, -20.0], [165.0, 30.0], [135.0, 30.0]]}
+  - {name: casual_female, mesh: casual_female,  speed: 1.0, waypoints: [[100.0, 22.0], [170.0, 22.0]]}

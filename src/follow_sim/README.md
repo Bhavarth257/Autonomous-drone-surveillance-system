@@ -1,0 +1,57 @@
+# follow_sim
+
+City-block Gazebo scenario for the human-follow drone (PX4 v1.17, Gazebo Harmonic, ROS 2 Jazzy).
+
+## Run
+
+```bash
+cd ~/Autonomous_Stack
+colcon build --symlink-install
+source install/setup.bash
+ros2 launch follow_sim sim.launch.py            # gui:=true teleop:=true qgc:=false
+```
+
+`teleop:=true` opens a terminal for driving the target human:
+
+| Key | Action |
+|---|---|
+| `w` / `s` | faster / slower walk (sticky, -1..3 m/s) |
+| `a` / `d` | turn while held |
+| `q` / `e` | side-step while held |
+| `space` / `x` | stop |
+
+Run it by hand with `ros2 run follow_sim human_teleop`.
+
+## What's in the world
+
+- **Map**: [config/city_map.yaml](config/city_map.yaml) is the single source of truth for buildings (3×3 grid, 6–40 m tall), the pad, spawns and pedestrian routes. Regenerate the world after editing: `ros2 run follow_sim gen_world`.
+- **Drone** `x500_follow_0` on the pad at the origin. PX4 runs standalone and attaches to it.
+  - `tracking_cam`: 1280×720 RGB, 30 Hz, tilted 34° down, fx = fy = 931.2 px.
+  - `depth_cam`: 640×480, 15 Hz, level, 0.2–19.1 m.
+- **Target human** (`target_human`): driven by Gazebo VelocityControl from the keyboard. Buildings block it.
+- **Pedestrians**: 5 scripted, animated actors that the drone must never follow. They don't appear in Gazebo pose topics.
+
+## Topics
+
+| Topic | Type | Notes |
+|---|---|---|
+| `/target/gps` | `sensor_msgs/NavSatFix` | 1 Hz phone-grade fix: ~3 m RMS drifting bias, 6–12 m jumps every ~120 s |
+| `/target/ground_truth` | `follow_msgs/TargetState` | NED relative to the pad (= PX4 local origin), 20 Hz. Testing only |
+| `/target_human/cmd_vel` | `geometry_msgs/Twist` | body frame |
+| `/target_human/odom` | `nav_msgs/Odometry` | Gazebo ENU world |
+| `/follow/tracking_cam/{image,camera_info}` | `sensor_msgs` | |
+| `/follow/depth_cam/{depth_image,camera_info}` | `sensor_msgs` | |
+
+## Checks
+
+```bash
+python3 -m pytest src/follow_sim/test          # geo, GPS noise statistics, teleop keys
+python3 tools/check_phase1.py                  # live: hover, camera frame, human drive, GPS error
+python3 tools/smoke_test_offboard.py           # live: offboard takeoff/hold/land
+```
+
+## Notes
+
+- `NAV_DLL_ACT` is set to 0 at launch. The ROS 2 stack acts as the ground station, so no MAVLink GCS is needed to arm.
+- GUI processes are started without the VS Code snap's `GTK_PATH`/`LOCPATH` variables. Those variables crash `gz sim -g`.
+- Sensor links carry realistic mass and inertia (60 g). Near-massless links on fixed joints made the ODE physics engine diverge and flip the vehicle.

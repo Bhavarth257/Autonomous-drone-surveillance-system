@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <!-- Kinematic-ish human: gravity off, driven by VelocityControl on
+       /model/target_human/cmd_vel. Collision box floats 5 cm above ground so
+       ground friction never fights the command; buildings still block it. -->
+  <model name="target_human">
+    <link name="link">
+      <gravity>false</gravity>
+      <inertial>
+        <pose>0 0 0.9 0 0 0</pose>
+        <mass>80.0</mass>
+        <inertia>
+          <ixx>27.82</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>24.88</iyy><iyz>0</iyz><izz>4.57</izz>
+        </inertia>
+      </inertial>
+      <collision name="body">
+        <pose>0 0 0.9 0 0 0</pose>
+        <geometry><box><size>0.5 0.5 1.7</size></box></geometry>
+      </collision>
+      <!-- Mesh faces its -y; yaw +90 deg so it walks along model +x -->
+      <visual name="visual">
+        <pose>0 0 -0.02 0 0 1.5708</pose>
+        <geometry>
+          <mesh><uri>model://target_human/meshes/walking.dae</uri></mesh>
+        </geometry>
+      </visual>
+    </link>
+
+    <plugin filename="gz-sim-velocity-control-system"
+            name="gz::sim::systems::VelocityControl">
+      <topic>/model/target_human/cmd_vel</topic>
+    </plugin>
+
+    <!-- Ground-truth pose + twist in the world (ENU) frame -->
+    <plugin filename="gz-sim-odometry-publisher-system"
+            name="gz::sim::systems::OdometryPublisher">
+      <odom_topic>/model/target_human/odometry</odom_topic>
+      <odom_frame>world</odom_frame>
+      <robot_base_frame>target_human</robot_base_frame>
+      <odom_publish_frequency>20</odom_publish_frequency>
+      <dimensions>3</dimensions>
+    </plugin>
+  </model>
+</sdf>

@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <!-- Asset holder only; the generated world references the meshes directly -->
+  <model name="casual_female"><static>true</static><link name="link"/></model>
+</sdf>

@@ -1,0 +1,86 @@
+# Autonomous Human-Follow Drone — Design
+
+Status: draft v1 · 2026-11-04
+
+## Goal
+
+On a single "Go" command an x500 (PX4 v1.17, Gazebo Harmonic, ROS 2 Jazzy) takes
+off from its pad, flies the minimum-time path around/over buildings to a target
+human whose GPS position is broadcast, visually confirms the right person among
+several, and follows at a fixed distance. Product prototype: simulation first,
+NVIDIA Jetson later.
+
+## Requirements (agreed)
+
+| # | Requirement |
+|---|---|
+| R1 | Target position is known from the human's GPS (simulated noise ±3 m, occasional jumps) |
+| R2 | Buildings come from a known map; a depth camera handles unmapped obstacles |
+| R3 | Path cost is **flight time**; flying over buildings is allowed |
+| R4 | Target human is driven by the operator's keyboard (WASD) |
+| R5 | Several people in the scene; non-targets must never be followed |
+| R6 | Follow at a fixed distance (default 6 m, 5 m AGL, max 8 m/s) |
+| R7 | When the target stops (> 2 s), orbit them at the follow distance, camera on target |
+| R8 | Target lost for 15 s → fly to last GPS fix → expanding spiral search; RTL on low battery |
+| R9 | Mission ends on an operator **Return** command (RTL + land) |
+| R10 | Live Gazebo GUI + a localhost web dashboard (state, telemetry, Go / Return) |
+| R11 | Compute-heavy code in C++; YOLO keeps a TensorRT path for Jetson |
+
+## Architecture
+
+```
+ Gazebo Harmonic ── x500_depth (RGB + depth) ── PX4 SITL v1.17 ── uXRCE-DDS ── ROS 2
+   │  target human (keyboard, GPS sensor)
+   │  distractor people (scripted)
+   ▼
+ human_teleop ─► gz velocity cmd          target_gps_sim ─► /target/gps (noisy)
+
+ map_server (building footprints → 3D occupancy)
+ local_map  (depth camera → rolling voxel grid)
+        │
+ global_planner (3D time-weighted A* → smoothed, time-parameterised trajectory)
+        │
+ perception: hawkeye (YOLO person) → ground-ray projection → multi-person tracker
+             → target_selector (GPS gate + appearance re-ID)
+        │
+ mission_manager (state machine, 20 Hz offboard heartbeat)
+   IDLE → TAKEOFF → TRANSIT → ACQUIRE → FOLLOW ⇄ ORBIT
+                                 ↘ LOST(15 s) → SEARCH(spiral) → RTL → LAND
+        │
+ control_node / command_node ─► PX4
+        │
+ dashboard (localhost web UI over WebSocket)
+```
+
+## Packages
+
+| Package | Lang | Role | Status |
+|---|---|---|---|
+| `px4_msgs` | msg | Synced to PX4 v1.17 | keep, resync |
+| `follow_msgs` | msg | TargetState, Track(Array), MissionState, … | new |
+| `control_node` | C++ | Setpoint forwarding + vehicle commands | keep |
+| `hawkeye` | Py | YOLO person detection + IMM tracking | adapt |
+| `target_estimator` | C++ | Pixel → world via ground-plane ray + depth | adapt |
+| `follow_sim` | Py/SDF | World, people, human teleop, GPS sim | done (Phase 1) |
+| `follow_planning` | C++ | Map server, local map, global planner | new |
+| `follow_mission` | C++ | Mission state machine, follow/orbit/search | new |
+| `follow_dashboard` | Py + web | Localhost dashboard | new |
+| `sitl_launch` | launch | One-command bring-up | adapt |
+
+## Phases
+
+0. ✅ **Clean-up & baseline**: remove interceptor code; sync `px4_msgs`; build; arm/takeoff/offboard from ROS.
+1. ✅ **World**: city block, pad, x500_follow (34° tracking cam + depth cam), keyboard human with GPS, 5 scripted distractors.
+2. **Mission manager**: state machine + heartbeat, driven by ground-truth target pose.
+3. **Planning**: map server, time-weighted 3D A*, smoothing, replanning; depth local map.
+4. **Perception**: 4a ground truth → 4b YOLO + ground-ray → 4c GPS-gated selection + re-ID.
+5. **Follow/orbit control**: fixed range, yaw-to-target, velocity feed-forward, obstacle-aware standoff.
+6. **Lost-target & safety**: 15 s timeout, spiral search, min separation, battery RTL.
+7. **Dashboard & evaluation**: live UI; scenario scripts; metrics (range error, ID switches, reacquire time, flight time vs optimum, min clearance).
+
+## Key risks
+
+- **Wrong-person lock** when people cross paths: mitigated by GPS gating + appearance re-ID + track continuity.
+- **Occlusion behind buildings**: predict from GPS + last velocity, prefer standoff points with line-of-sight.
+- **Offboard drop-out**: heartbeat runs on its own timer independent of planning.
+- **Jetson compute budget**: planner/mapping in C++, YOLO on TensorRT, depth grid at reduced resolution.

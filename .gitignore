@@ -1,0 +1,14 @@
+# colcon
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+
+# Editor (machine-specific paths; browse.vc.db is a >1 GB index)
+.vscode/
+
+# PX4 / Gazebo run artefacts
+*.ulg
