@@ -48,6 +48,23 @@ def building_sdf(b, i):
     </model>"""
 
 
+def unmapped_sdf(o):
+    """Cylinder that only the depth camera knows about."""
+    geom = f"<cylinder><radius>{o['radius']}</radius><length>{o['h']}</length></cylinder>"
+    return f"""
+    <model name="{o['name']}">
+      <static>true</static>
+      <pose>{o['x']} {o['y']} {o['h'] / 2.0} 0 0 0</pose>
+      <link name="link">
+        <collision name="collision"><geometry>{geom}</geometry></collision>
+        <visual name="visual">
+          <geometry>{geom}</geometry>
+          <material><ambient>0.75 0.35 0.1 1</ambient><diffuse>0.75 0.35 0.1 1</diffuse></material>
+        </visual>
+      </link>
+    </model>"""
+
+
 def pad_sdf(pad):
     s = pad['size']
     return f"""
@@ -158,6 +175,7 @@ def world_sdf(m):
     d = m['drone_spawn']
     t = m['target_spawn']
     buildings = ''.join(building_sdf(b, i) for i, b in enumerate(m['buildings']))
+    buildings += ''.join(unmapped_sdf(o) for o in m.get('unmapped_obstacles', []))
     actors = ''.join(actor_sdf(p) for p in m.get('pedestrians', []))
     walkers = ''.join(walker_sdf(w) for w in m.get('walkers', []))
     return f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -241,6 +259,7 @@ def main():
     with open(out, 'w') as f:
         f.write(world_sdf(m))
     print(f'wrote {out}: {len(m["buildings"])} buildings, '
+          f'{len(m.get("unmapped_obstacles", []))} unmapped obstacles, '
           f'{len(m.get("pedestrians", []))} pedestrians, {len(m.get("walkers", []))} walkers')
 
 

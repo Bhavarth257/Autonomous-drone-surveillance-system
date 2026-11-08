@@ -36,6 +36,12 @@ buildings:
   - {name: b_e2,     x: 124.0, y: 6.0,   sx: 12.0, sy: 12.0, h: 15.0}
   - {name: b_ne,     x: 118.0, y: 44.0,  sx: 24.0, sy: 24.0, h: 10.0}
 
+# Obstacles that exist in the world but NOT in the planner's known map:
+# the depth camera has to find them. tower sits in the street the planner
+# picks from the pad to the target spawn.
+unmapped_obstacles:
+  - {name: tower, x: 100.0, y: 18.0, radius: 1.5, h: 30.0}
+
 # Distractor people (never followed). Waypoints form a closed loop.
 #
 # pedestrians: animated Gazebo actors on a fixed script. Not in Gazebo pose

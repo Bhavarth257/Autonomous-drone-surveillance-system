@@ -3,13 +3,12 @@
 uint8 IDLE=0
 uint8 TAKEOFF=1
 uint8 TRANSIT=2
-uint8 DESCEND=3
-uint8 FOLLOW=4
-uint8 ORBIT=5
-uint8 LOST=6
-uint8 SEARCH=7
-uint8 RETURN=8
-uint8 LANDING=9
+uint8 FOLLOW=3
+uint8 ORBIT=4
+uint8 LOST=5
+uint8 SEARCH=6
+uint8 RETURN=7
+uint8 LANDING=8
 
 std_msgs/Header header
 
@@ -26,6 +25,10 @@ float32[3] target_position
 # Active reference sent to control_node (NED)
 float32[3] setpoint_position
 float32 setpoint_yaw
+
+# Planned path (NED) currently being flown; empty when flying direct
+uint16 path_points
+float32 path_remaining_m
 
 # Human-readable reason for the last transition
 string message

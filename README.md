@@ -12,8 +12,8 @@ Simulation first, then an NVIDIA Jetson on a real x500.
 |---|---|---|
 | 0 | Clean-up and PX4 baseline | ✅ |
 | 1 | City world, keyboard-driven target, simulated phone GPS, distractor people, gimbal | ✅ |
-| 2 | Mission state machine: take off → transit → follow ⇄ circle → lost → search → return | ✅ built, final check pending |
-| 3 | Map-aware, minimum-time path planning plus depth-camera obstacle avoidance | ⏳ |
+| 2 | Mission state machine: take off → transit → follow ⇄ circle → lost → search → return | ✅ |
+| 3 | Map-aware, minimum-time path planning plus depth-camera obstacle avoidance | ✅ |
 | 4 | Camera perception: YOLO person detection, GPS-gated target selection, re-identification | ⏳ |
 | 5 | Obstacle-aware follow and circle positions | ⏳ |
 | 6 | Lost-target handling and safety | ⏳ |
@@ -40,9 +40,9 @@ Autonomous_Stack/
 │   │   │   └── casual_female/ distractor person
 │   │   ├── worlds/            city_block.sdf (generated)
 │   │   └── test/
-│   ├── follow_mission/        mission state machine (C++)
-│   │   ├── include/           motion + geometry helpers
-│   │   ├── src/               mission_manager.cpp
+│   ├── follow_mission/        mission + planning (C++)
+│   │   ├── include/           map, planner, depth mapper, motion
+│   │   ├── src/               mission_manager.cpp + planning lib
 │   │   └── test/
 │   ├── follow_msgs/           TargetState, MissionState
 │   ├── control_node/          PX4 heartbeat, setpoints, commands
@@ -96,7 +96,7 @@ More detail: [src/follow_sim/README.md](src/follow_sim/README.md)
 # unit tests: geodesy, GPS noise statistics, teleop keys
 python3 -m pytest src/follow_sim/test
 
-# unit tests: motion and geometry
+# unit tests: motion, map, planner, depth mapper
 colcon test --packages-select follow_mission
 
 # live (simulation running): hover, camera, human drive, GPS error
@@ -104,6 +104,9 @@ python3 tools/check_phase1.py
 
 # live: full mission (close human_teleop first)
 python3 tools/check_phase2.py
+
+# live: walls, corners, unmapped tower, planned return
+python3 tools/check_phase3.py
 ```
 
 ## Third-party assets

@@ -39,16 +39,16 @@ Gazebo Harmonic
 human_teleop    -> target velocity command
 target_gps_sim  -> /target/gps (noisy), /target/ground_truth
 
-map_server      building footprints -> 3D occupancy      (Phase 3)
-local_map       depth camera -> rolling voxel grid        (Phase 3)
-global_planner  time-weighted 3D A* -> smooth trajectory  (Phase 3)
+occupancy map   buildings + 4 m margin, 2 m grid
+depth mapper    unmapped obstacles, 30 s memory
+planner         minimum-time 3D A* -> pruned legs
 
 perception      YOLO person -> ground-ray projection      (Phase 4)
                 -> multi-person tracker
                 -> target selector (GPS gate + re-ID)
 
 mission_manager state machine, 20 Hz setpoints
-  IDLE > TAKEOFF > TRANSIT > DESCEND > FOLLOW <> ORBIT
+  IDLE > TAKEOFF > TRANSIT > FOLLOW <> ORBIT
   LOST (15 s) > SEARCH (spiral) ; RETURN > LANDING
         |
 control_node    offboard heartbeat + hover failsafe -> PX4
@@ -67,8 +67,8 @@ dashboard       localhost web UI                          (Phase 7)
 | `hawkeye` | Py | YOLO person detection + IMM tracking | adapt |
 | `target_estimator` | C++ | Pixel → world via ground-plane ray + depth | adapt |
 | `follow_sim` | Py/SDF | World, people, human teleop, GPS sim | done (Phase 1) |
-| `follow_planning` | C++ | Map server, local map, global planner | new |
-| `follow_mission` | C++ | Mission state machine, follow/orbit/search | new |
+| `follow_mission` (lib `follow_planning`) | C++ | Occupancy map, minimum-time planner, depth mapper | done (Phase 3) |
+| `follow_mission` | C++ | Mission state machine, follow/orbit/search | done (Phase 2) |
 | `follow_dashboard` | Py + web | Localhost dashboard | new |
 | `sitl_launch` | launch | One-command bring-up | adapt |
 
@@ -76,8 +76,8 @@ dashboard       localhost web UI                          (Phase 7)
 
 0. ✅ **Clean-up & baseline**: remove interceptor code; sync `px4_msgs`; build; arm/takeoff/offboard from ROS.
 1. ✅ **World**: city block, pad, x500_follow (34° tracking cam + depth cam), keyboard human with GPS, 5 scripted distractors.
-2. **Mission manager**: state machine + heartbeat, driven by ground-truth target pose.
-3. **Planning**: map server, time-weighted 3D A*, smoothing, replanning; depth local map.
+2. ✅ **Mission manager**: state machine + heartbeat, driven by ground-truth target pose.
+3. ✅ **Planning**: known map from city_map.yaml (4 m margin), minimum-time 3D A* (cost = flight time under PX4's 8/3/1.5 m/s limits) with line-of-sight pruning, carrot path following, depth-camera layer for unmapped obstacles, map-aware follow/orbit points with clear sight lines, 6 m/s cap below rooftops so the 18 m depth camera can stop in time.
 4. **Perception**: 4a ground truth → 4b YOLO + ground-ray → 4c GPS-gated selection + re-ID.
 5. **Follow/orbit control**: fixed range, yaw-to-target, velocity feed-forward, obstacle-aware standoff.
 6. **Lost-target & safety**: 15 s timeout, spiral search, min separation, battery RTL.

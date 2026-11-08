@@ -37,14 +37,17 @@ inline double bearing(const Vec3 &from, const Vec3 &to) {
  * Speed- and acceleration-limited reference that chases a goal.
  *
  * Each step the desired velocity is a P-term toward the goal plus the goal's
- * own velocity (feed-forward), clamped to v_max; the reference velocity moves
- * toward it at most a_max * dt. A leash keeps the reference within
- * `max_lead` of the vehicle so it never runs away while the vehicle lags.
+ * own velocity (feed-forward); its horizontal part is clamped to v_max and
+ * its vertical part to v_up (climb) / v_down (descent), matching PX4's
+ * MPC_Z_VEL_MAX_UP/DN. The reference velocity moves toward it at most
+ * a_max * dt. A leash keeps the reference within `max_lead` of the vehicle so
+ * it never runs away while the vehicle lags.
  */
 class Reference {
  public:
-  Reference(double v_max, double a_max, double kp, double max_lead)
-      : v_max_(v_max), a_max_(a_max), kp_(kp), max_lead_(max_lead) {}
+  Reference(double v_max, double a_max, double kp, double max_lead, double v_up = 3.0,
+            double v_down = 1.5)
+      : v_max_(v_max), a_max_(a_max), kp_(kp), max_lead_(max_lead), v_up_(v_up), v_down_(v_down) {}
 
   void reset(const Vec3 &pos) {
     pos_ = pos;
@@ -52,7 +55,13 @@ class Reference {
   }
 
   void step(const Vec3 &goal, const Vec3 &goal_vel, const Vec3 &vehicle, double dt) {
-    const Vec3 v_des = clamp_norm((goal - pos_) * kp_ + goal_vel, v_max_);
+    Vec3 v_des = (goal - pos_) * kp_ + goal_vel;
+    const double vxy = std::hypot(v_des.x, v_des.y);
+    if (vxy > v_max_) {
+      v_des.x *= v_max_ / vxy;
+      v_des.y *= v_max_ / vxy;
+    }
+    v_des.z = std::clamp(v_des.z, -v_up_, v_down_);  // NED: climbing is -z
     vel_ = vel_ + clamp_norm(v_des - vel_, a_max_ * dt);
     pos_ = pos_ + vel_ * dt;
     const Vec3 lead = pos_ - vehicle;
@@ -66,7 +75,7 @@ class Reference {
   const Vec3 &vel() const { return vel_; }
 
  private:
-  double v_max_, a_max_, kp_, max_lead_;
+  double v_max_, a_max_, kp_, max_lead_, v_up_, v_down_;
   Vec3 pos_{}, vel_{};
 };
 

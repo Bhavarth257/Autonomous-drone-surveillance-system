@@ -2,53 +2,71 @@
  * @file mission_manager.cpp
  * @brief Mission state machine for the autonomous human-follow drone.
  *
- *   IDLE -start-> TAKEOFF -> TRANSIT -> DESCEND -> FOLLOW <-> ORBIT
- *                                                  |  ^
- *                              target stale (1 s)  v  | target back
- *                                                 LOST -15 s-> SEARCH
+ *   IDLE -start-> TAKEOFF -> TRANSIT -> FOLLOW <-> ORBIT
+ *                               ^         |  ^
+ *            target found       |  stale  v  | target back
+ *   SEARCH <-15 s- LOST <-------+--------(any of TRANSIT/FOLLOW/ORBIT)
  *   any airborne state -return-> RETURN -> LANDING -> IDLE
+ *
+ * Every move is map-aware (Phase 3):
+ *  - known buildings come from follow_sim's city_map.yaml, inflated by a
+ *    safety margin; the depth camera adds unmapped obstacles live;
+ *  - goals are flown direct when the straight line is free, otherwise along
+ *    a minimum-time A* path (planned on a worker thread) with a carrot;
+ *  - follow/orbit points swing around buildings and keep a clear sight line
+ *    to the person; the orbit reverses instead of entering a wall;
+ *  - a blocked path ahead triggers a replan, and a block within the braking
+ *    distance holds position until the new path arrives.
  *
  * Setpoints (position + velocity feed-forward + yaw) go to control_node on
  * /control/trajectory at 20 Hz; control_node owns the PX4 offboard heartbeat
  * and hovers if this node stalls for 500 ms. Arm/offboard/land go through
- * command_node. The gimbal is driven directly with PX4 gimbal-manager
- * VehicleCommands.
- *
- * Until the Phase 3 planner exists, TRANSIT/RETURN/SEARCH fly at
- * transit_alt_m (above the tallest building) and only change altitude
- * vertically or directly over the target, which is always street.
+ * command_node. The gimbal is driven with PX4 gimbal-manager VehicleCommands.
  *
  * Subscriptions:
  *   /fmu/out/vehicle_local_position_v1   px4_msgs/VehicleLocalPosition
+ *   /fmu/out/vehicle_attitude            px4_msgs/VehicleAttitude
  *   /fmu/out/vehicle_status_v1           px4_msgs/VehicleStatus
  *   /fmu/out/vehicle_land_detected       px4_msgs/VehicleLandDetected
+ *   /follow/depth_cam/depth_image        sensor_msgs/Image (32FC1)
  *   <target_topic>                       follow_msgs/TargetState (NED, PX4 local)
  * Publications:
  *   /control/trajectory                  px4_msgs/TrajectorySetpoint
  *   /command/{arm,offboard,land}         std_msgs
  *   /fmu/in/vehicle_command              px4_msgs/VehicleCommand (gimbal)
  *   /mission/state                       follow_msgs/MissionState (10 Hz)
+ *   /mission/path                        nav_msgs/Path (NED, on every new plan)
  * Services:
  *   /mission/start, /mission/return      std_srvs/Trigger
  */
 
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <future>
+#include <memory>
 #include <string>
 
 #include <follow_msgs/msg/mission_state.hpp>
 #include <follow_msgs/msg/target_state.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
+#include <px4_msgs/msg/vehicle_attitude.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
 #include <px4_msgs/msg/vehicle_land_detected.hpp>
 #include <px4_msgs/msg/vehicle_local_position.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
+#include "follow_mission/city_map.hpp"
+#include "follow_mission/depth_mapper.hpp"
 #include "follow_mission/motion.hpp"
+#include "follow_mission/planner.hpp"
+#include "follow_mission/standoff.hpp"
 
 using namespace std::chrono_literals;
 using follow_msgs::msg::MissionState;
@@ -58,17 +76,18 @@ using px4_msgs::msg::VehicleStatus;
 namespace fm = follow_mission;
 
 namespace {
-constexpr double kDt = 0.05;  // 20 Hz control tick
+constexpr double kDt = 0.05;            // 20 Hz control tick
 constexpr uint8_t kSrcComponent = 191;  // MAVLink onboard computer
 constexpr uint16_t kCmdGimbalPitchYaw = 1000;
 constexpr uint16_t kCmdGimbalConfigure = 1001;
+constexpr double kMaxTravelYawErr = 0.6;  // rad: turn toward travel before moving
+constexpr double kEscape = 4.0;           // m: may start inside occupied space, must leave within this
 
 const char *state_name(uint8_t s) {
   switch (s) {
     case MissionState::IDLE: return "IDLE";
     case MissionState::TAKEOFF: return "TAKEOFF";
     case MissionState::TRANSIT: return "TRANSIT";
-    case MissionState::DESCEND: return "DESCEND";
     case MissionState::FOLLOW: return "FOLLOW";
     case MissionState::ORBIT: return "ORBIT";
     case MissionState::LOST: return "LOST";
@@ -78,6 +97,10 @@ const char *state_name(uint8_t s) {
   }
   return "?";
 }
+
+double steady_now() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 }  // namespace
 
 class MissionManager : public rclcpp::Node {
@@ -85,12 +108,13 @@ class MissionManager : public rclcpp::Node {
   MissionManager()
       : Node("mission_manager"),
         ref_(declare_parameter("max_speed_mps", 8.0), declare_parameter("max_accel_mps2", 2.5),
-             declare_parameter("ref_kp", 0.8), declare_parameter("ref_max_lead_m", 6.0)) {
+             declare_parameter("ref_kp", 0.8), declare_parameter("ref_max_lead_m", 6.0),
+             declare_parameter("max_climb_mps", 3.0), declare_parameter("max_descent_mps", 1.5)) {
+    max_speed_ = get_parameter("max_speed_mps").as_double();
+    max_accel_ = get_parameter("max_accel_mps2").as_double();
     takeoff_alt_ = declare_parameter("takeoff_alt_m", 5.0);
-    transit_alt_ = declare_parameter("transit_alt_m", 45.0);
     follow_dist_ = declare_parameter("follow_distance_m", 6.0);
     follow_alt_ = declare_parameter("follow_alt_m", 5.0);
-    follow_speed_ = declare_parameter("follow_max_speed_mps", 8.0);
     orbit_speed_ = declare_parameter("orbit_speed_mps", 1.5);
     stop_speed_ = declare_parameter("stop_speed_mps", 0.3);
     resume_speed_ = declare_parameter("resume_speed_mps", 0.6);
@@ -103,8 +127,29 @@ class MissionManager : public rclcpp::Node {
     search_speed_ = declare_parameter("search_speed_mps", 5.0);
     yaw_rate_ = declare_parameter("yaw_rate_dps", 90.0) * M_PI / 180.0;
     gimbal_yaw_limit_ = declare_parameter("gimbal_yaw_limit_deg", 20.0);
+    lookahead_ = declare_parameter("path_lookahead_m", 4.0);
+    // Below rooftops unmapped obstacles can appear; fly no faster than the
+    // 18 m depth camera can stop for (v^2 / 2a + 4 m margin + latency).
+    canyon_speed_ = declare_parameter("canyon_max_speed_mps", 6.0);
+    replan_period_ = declare_parameter("replan_period_s", 5.0);
     home_ = {declare_parameter("home_n", 0.0), declare_parameter("home_e", 0.0), 0.0};
     const auto target_topic = declare_parameter<std::string>("target_topic", "/target/ground_truth");
+    const auto city_map_path = declare_parameter<std::string>("city_map", "");
+    const bool use_depth = declare_parameter("use_depth_camera", true);
+
+    // Known map + planner
+    fm::MapConfig mc;
+    mc.res = declare_parameter("map_resolution_m", mc.res);
+    mc.margin_xy = declare_parameter("map_margin_xy_m", mc.margin_xy);
+    mc.margin_z = declare_parameter("map_margin_z_m", mc.margin_z);
+    mc.floor_alt = declare_parameter("map_floor_alt_m", mc.floor_alt);
+    if (city_map_path.empty()) throw std::runtime_error("parameter 'city_map' is required");
+    const fm::CityMap city = fm::load_city_map(city_map_path);
+    map_ = std::make_unique<fm::OccupancyMap>(fm::build_occupancy(city, mc));
+    planner_ = std::make_unique<fm::TimeAStar>(*map_, fm::PlannerLimits{max_speed_, 3.0, 1.5});
+    // Search spiral flies above every building plus margin.
+    search_alt_ = std::max(declare_parameter("search_alt_m", 45.0), city.max_height + mc.margin_z + 2.0);
+    rooftop_alt_ = city.max_height + mc.margin_z;
 
     const auto px4_qos = rclcpp::QoS(rclcpp::SensorDataQoS());
     lpos_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
@@ -112,6 +157,11 @@ class MissionManager : public rclcpp::Node {
           veh_ = {m->x, m->y, m->z};
           heading_ = m->heading;
           lpos_valid_ = m->xy_valid && m->z_valid;
+        });
+    att_sub_ = create_subscription<px4_msgs::msg::VehicleAttitude>(
+        "/fmu/out/vehicle_attitude", px4_qos, [this](px4_msgs::msg::VehicleAttitude::SharedPtr m) {
+          q_ = {m->q[0], m->q[1], m->q[2], m->q[3]};
+          have_att_ = true;
         });
     status_sub_ = create_subscription<VehicleStatus>(
         "/fmu/out/vehicle_status_v1", px4_qos, [this](VehicleStatus::SharedPtr m) {
@@ -127,6 +177,11 @@ class MissionManager : public rclcpp::Node {
       target_rx_ = now();
       have_target_ = true;
     });
+    if (use_depth) {
+      depth_sub_ = create_subscription<sensor_msgs::msg::Image>(
+          "/follow/depth_cam/depth_image", px4_qos,
+          [this](sensor_msgs::msg::Image::SharedPtr m) { on_depth(*m); });
+    }
 
     traj_pub_ = create_publisher<px4_msgs::msg::TrajectorySetpoint>("/control/trajectory", px4_qos);
     arm_pub_ = create_publisher<std_msgs::msg::Bool>("/command/arm", 10);
@@ -134,6 +189,7 @@ class MissionManager : public rclcpp::Node {
     land_pub_ = create_publisher<std_msgs::msg::Empty>("/command/land", 10);
     vcmd_pub_ = create_publisher<VehicleCommand>("/fmu/in/vehicle_command", px4_qos);
     state_pub_ = create_publisher<MissionState>("/mission/state", 10);
+    path_pub_ = create_publisher<nav_msgs::msg::Path>("/mission/path", rclcpp::QoS(1).transient_local());
 
     start_srv_ = create_service<std_srvs::srv::Trigger>(
         "/mission/start", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
@@ -145,7 +201,9 @@ class MissionManager : public rclcpp::Node {
     tick_timer_ = create_wall_timer(50ms, [this]() { tick(); });
     state_timer_ = create_wall_timer(100ms, [this]() { publish_state(); });
     gimbal_timer_ = create_wall_timer(100ms, [this]() { update_gimbal(); });
-    RCLCPP_INFO(get_logger(), "mission_manager ready (target: %s)", target_topic.c_str());
+    RCLCPP_INFO(get_logger(), "mission_manager ready: %zu buildings, grid %dx%dx%d @ %.1f m, target %s, depth %s",
+                city.buildings.size(), map_->nx(), map_->ny(), map_->nz(), mc.res, target_topic.c_str(),
+                use_depth ? "on" : "off");
   }
 
  private:
@@ -168,6 +226,7 @@ class MissionManager : public rclcpp::Node {
       ref_.reset(veh_);
       yaw_sp_ = heading_;
       offboard_sent_ = false;
+      clear_path();
       transition(MissionState::TAKEOFF, "start requested");
       res->success = true;
       res->message = "taking off";
@@ -180,7 +239,7 @@ class MissionManager : public rclcpp::Node {
       res->success = false;
       res->message = std::string("nothing to return from (") + state_name(state_) + ")";
     } else {
-      return_phase_ = 0;
+      clear_path();
       transition(MissionState::RETURN, "return requested");
       res->success = true;
       res->message = "returning home";
@@ -190,8 +249,11 @@ class MissionManager : public rclcpp::Node {
 
   // ------------------------------------------------------------------- tick
   void tick() {
+    const double t = steady_now();
     const bool tgt_ok = target_valid();
     update_target_motion(tgt_ok);
+    collect_plan();
+    apply_hits();
 
     if (airborne_state() && offboard_seen_ && nav_state_ != VehicleStatus::NAVIGATION_STATE_OFFBOARD) {
       // Pilot/failsafe took over: never fight it.
@@ -203,7 +265,8 @@ class MissionManager : public rclcpp::Node {
     fm::Vec3 goal = ref_.pos();
     fm::Vec3 goal_vel{};
     double yaw_goal = yaw_sp_;
-    ref_.set_v_max(follow_speed_);
+    bool face_travel = false;
+    ref_.set_v_max(max_speed_);
 
     switch (state_) {
       case MissionState::IDLE:
@@ -222,10 +285,7 @@ class MissionManager : public rclcpp::Node {
           return;
         }
         if (nav_state_ == VehicleStatus::NAVIGATION_STATE_OFFBOARD) offboard_seen_ = true;
-        if (armed_ && -veh_.z > takeoff_alt_ - 0.5) {
-          transit_phase_ = 0;
-          transition(MissionState::TRANSIT, "takeoff complete");
-        }
+        if (armed_ && -veh_.z > takeoff_alt_ - 0.5) transition(MissionState::TRANSIT, "takeoff complete");
         break;
       }
 
@@ -234,32 +294,10 @@ class MissionManager : public rclcpp::Node {
           enter_lost();
           break;
         }
-        yaw_goal = fm::bearing(veh_, target_);
-        if (transit_phase_ == 0) {  // climb vertically above everything
-          goal = {veh_.x, veh_.y, -transit_alt_};
-          if (-veh_.z > transit_alt_ - 1.0) transit_phase_ = 1;
-        } else {  // cruise to above the target, tracking its motion
-          goal = {target_.x, target_.y, -transit_alt_};
-          goal_vel = target_vel_;
-          if ((veh_ - goal).norm_xy() < 3.0) {
-            approach_bearing_ = fm::bearing(target_, takeoff_xy_);
-            transition(MissionState::DESCEND, "above target");
-          }
-        }
-        break;
-      }
-
-      case MissionState::DESCEND: {
-        if (!tgt_ok) {
-          enter_lost();
-          break;
-        }
-        // Descend onto the leash point behind the target (opposite its motion,
-        // else the side we approached from).
-        goal = fm::follow_point(target_, veh_, follow_dist_, follow_alt_, fallback_bearing());
-        goal_vel = target_vel_;
-        yaw_goal = fm::bearing(veh_, target_);
-        if ((veh_ - goal).norm() < 1.5) transition(MissionState::FOLLOW, "at follow distance");
+        const fm::Vec3 dest = standoff(fm::bearing(target_, veh_), t);
+        navigate(dest, target_vel_, t, goal, goal_vel);
+        face_travel = true;
+        if ((veh_ - dest).norm() < 3.0) transition(MissionState::FOLLOW, "at follow distance");
         break;
       }
 
@@ -268,11 +306,14 @@ class MissionManager : public rclcpp::Node {
           enter_lost();
           break;
         }
-        goal = fm::follow_point(target_, veh_, follow_dist_, follow_alt_, fallback_bearing());
-        goal_vel = target_vel_;
+        const fm::Vec3 dest = standoff(leash_bearing(), t);
+        navigate(dest, target_vel_, t, goal, goal_vel);
         yaw_goal = fm::bearing(veh_, target_);
-        if (stopped_for_ > stop_time_) {
+        // Orbit only once on the ring; otherwise keep closing in.
+        if (stopped_for_ > stop_time_ && std::abs((veh_ - target_).norm_xy() - follow_dist_) < 1.5) {
           orbit_angle_ = fm::bearing(target_, veh_);
+          orbit_dir_ = 1.0;
+          clear_path();
           transition(MissionState::ORBIT, "target stopped");
         }
         break;
@@ -283,12 +324,16 @@ class MissionManager : public rclcpp::Node {
           enter_lost();
           break;
         }
-        orbit_angle_ = fm::wrap_pi(orbit_angle_ + orbit_speed_ / follow_dist_ * kDt);
-        goal = fm::orbit_point(target_, follow_dist_, orbit_angle_, follow_alt_);
-        // Tangential feed-forward (counter-clockwise seen from above in NED: +angle)
-        goal_vel = {-orbit_speed_ * std::sin(orbit_angle_), orbit_speed_ * std::cos(orbit_angle_), 0.0};
+        if (target_speed_ > resume_speed_) {
+          transition(MissionState::FOLLOW, "target moving");
+          break;
+        }
+        if (std::abs((veh_ - target_).norm_xy() - follow_dist_) > 2.5) {
+          transition(MissionState::FOLLOW, "off the orbit ring - re-approaching");
+          break;
+        }
+        goal = orbit_step(t, goal_vel);
         yaw_goal = fm::bearing(veh_, target_);
-        if (target_speed_ > resume_speed_) transition(MissionState::FOLLOW, "target moving");
         break;
       }
 
@@ -303,6 +348,7 @@ class MissionManager : public rclcpp::Node {
           search_center_ = target_;
           search_angle_ = 0.0;
           search_phase_ = 0;
+          clear_path();
           transition(MissionState::SEARCH, "target lost " + std::to_string(int(lost_timeout_)) + " s");
         }
         break;
@@ -310,41 +356,36 @@ class MissionManager : public rclcpp::Node {
 
       case MissionState::SEARCH: {
         if (tgt_ok) {
-          approach_bearing_ = fm::bearing(target_, veh_);
-          transition(MissionState::DESCEND, "target found");
+          clear_path();
+          transition(MissionState::TRANSIT, "target found");
           break;
         }
         ref_.set_v_max(search_speed_);
         yaw_goal = fm::bearing(veh_, search_center_);
-        if (search_phase_ == 0) {  // climb above everything first
-          goal = {veh_.x, veh_.y, -transit_alt_};
-          if (-veh_.z > transit_alt_ - 1.0) search_phase_ = 1;
-        } else {  // expanding spiral, holding the outer ring once reached
+        if (search_phase_ == 0) {
+          // Straight up is safe: the current position is outside every
+          // inflated footprint, and buildings are prisms.
+          goal = {veh_.x, veh_.y, -search_alt_};
+          if (-veh_.z > search_alt_ - 1.0) search_phase_ = 1;
+        } else {  // expanding spiral above all buildings, holding the outer ring
           const double r = search_r0_ + search_spacing_ * search_angle_ / (2 * M_PI);
           search_angle_ = r < search_max_r_
                               ? fm::spiral_step(search_angle_, search_r0_, search_spacing_, search_speed_, kDt)
                               : search_angle_ + search_speed_ * kDt / search_max_r_;
           goal = fm::orbit_point(search_center_, std::min(r, search_max_r_), search_angle_, 0.0);
-          goal.z = -transit_alt_;
+          goal.z = -search_alt_;
         }
         break;
       }
 
       case MissionState::RETURN: {
-        ref_.set_v_max(follow_speed_);
-        yaw_goal = fm::bearing(veh_, home_);
-        if (return_phase_ == 0) {  // climb vertically
-          goal = {veh_.x, veh_.y, -transit_alt_};
-          if (-veh_.z > transit_alt_ - 1.0) return_phase_ = 1;
-        } else if (return_phase_ == 1) {  // cruise home
-          goal = {home_.x, home_.y, -transit_alt_};
-          if ((veh_ - goal).norm_xy() < 1.5) return_phase_ = 2;
-        } else {  // descend over the pad, then hand over to PX4 land
-          goal = {home_.x, home_.y, -3.0};
-          if (-veh_.z < 3.5) {
-            land_pub_->publish(std_msgs::msg::Empty());
-            transition(MissionState::LANDING, "over pad, landing");
-          }
+        const fm::Vec3 dest{home_.x, home_.y, -takeoff_alt_};
+        navigate(dest, {}, t, goal, goal_vel);
+        face_travel = true;
+        if ((veh_ - dest).norm_xy() < 0.5 && std::abs(veh_.z - dest.z) < 0.5 && ref_.vel().norm() < 0.5) {
+          land_pub_->publish(std_msgs::msg::Empty());
+          clear_path();
+          transition(MissionState::LANDING, "over pad, landing");
         }
         break;
       }
@@ -354,16 +395,141 @@ class MissionManager : public rclcpp::Node {
         return;  // PX4 auto-land owns the vehicle
     }
 
+    if (face_travel) {
+      // Look where we fly so the forward depth camera sees what is ahead,
+      // and don't set off until it does.
+      const fm::Vec3 d = goal - ref_.pos();
+      if (d.norm_xy() > 1.0) {
+        yaw_goal = std::atan2(d.y, d.x);
+        if (std::abs(fm::wrap_pi(heading_ - yaw_goal)) > kMaxTravelYawErr) {
+          goal = ref_.pos();
+          goal_vel = {};
+        }
+      } else {
+        yaw_goal = fm::bearing(veh_, target_);
+      }
+    }
     if (nav_state_ == VehicleStatus::NAVIGATION_STATE_OFFBOARD) offboard_seen_ = true;
     ref_.step(goal, goal_vel, veh_, kDt);
     yaw_sp_ = fm::step_yaw(yaw_sp_, yaw_goal, yaw_rate_, kDt);
     publish_setpoint();
   }
 
-  // --------------------------------------------------------------- helpers
-  bool target_valid() const {
-    return have_target_ && (now() - target_rx_).seconds() < target_timeout_;
+  // ----------------------------------------------------------- navigation
+  /**
+   * Fly to `dest`: direct when the straight line from the reference is free,
+   * otherwise along a planned path. Writes the reference goal/feed-forward.
+   */
+  void navigate(const fm::Vec3 &dest, const fm::Vec3 &dest_vel, double t, fm::Vec3 &goal,
+                fm::Vec3 &goal_vel) {
+    const fm::Vec3 from = ref_.pos();
+    const double v_cap = -from.z < rooftop_alt_ ? std::min(max_speed_, canyon_speed_) : max_speed_;
+    ref_.set_v_max(v_cap);
+    if (map_->segment_free(from, dest, t, true, kEscape)) {
+      if (!follower_.empty()) clear_path();
+      goal = dest;
+      goal_vel = dest_vel;
+      return;
+    }
+    const bool stale = follower_.empty() || (plan_goal_ - dest).norm() > 4.0 ||
+                       t - plan_time_ > replan_period_ ||
+                       !follower_.ahead_free(from, 20.0, *map_, t, kEscape);
+    if (stale) request_plan(from, dest, t);
+
+    // Stopping distance at the current speed plus 2 m.
+    const double v = ref_.vel().norm();
+    const double brake = v * v / (2.0 * max_accel_) + 2.0;
+    if (follower_.empty() || !follower_.ahead_free(from, brake, *map_, t, kEscape)) {
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000, "holding at (%.1f, %.1f, alt %.1f): %s",
+                           from.x, from.y, -from.z,
+                           follower_.empty() ? "waiting for a path" : "path blocked within braking distance");
+      goal = from;  // hold until a usable path arrives
+      goal_vel = {};
+      return;
+    }
+    follower_.carrot(from, lookahead_, v_cap, max_accel_, goal, goal_vel);
   }
+
+  void request_plan(const fm::Vec3 &from, const fm::Vec3 &dest, double t) {
+    if (plan_future_.valid()) return;  // one at a time
+    pending_goal_ = dest;
+    pending_gen_ = plan_gen_;
+    plan_time_ = t;
+    plan_future_ = std::async(std::launch::async, [this, from, dest, t]() { return planner_->plan(from, dest, t); });
+  }
+
+  void collect_plan() {
+    if (!plan_future_.valid() || plan_future_.wait_for(0s) != std::future_status::ready) return;
+    const fm::PlanResult r = plan_future_.get();
+    if (pending_gen_ != plan_gen_) return;  // requested before a state change
+    if (!r.ok) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "no path to (%.1f, %.1f, alt %.1f) after %zu expansions",
+                           pending_goal_.x, pending_goal_.y, -pending_goal_.z, r.expansions);
+      return;
+    }
+    follower_.set(r.path);
+    plan_goal_ = pending_goal_;
+    publish_path(r.path);
+    RCLCPP_INFO(get_logger(), "planned %zu legs, %.1f s flight (%zu expansions)", r.path.size() - 1, r.time_s,
+                r.expansions);
+  }
+
+  void clear_path() {
+    ++plan_gen_;
+    follower_.set({});
+    publish_path({});
+  }
+
+  /** Map-aware follow point, preferring `bearing` (target -> drone). */
+  fm::Vec3 standoff(double bearing, double t) {
+    fm::Vec3 p;
+    if (!fm::safe_standoff(*map_, target_, follow_dist_, follow_alt_, bearing, t, p))
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "no clear standoff around target; holding overhead");
+    return p;
+  }
+
+  /** Orbit one tick; reverse at obstacles or blocked sight lines, hold if boxed in. */
+  fm::Vec3 orbit_step(double t, fm::Vec3 &goal_vel) {
+    const fm::Vec3 eye{target_.x, target_.y, target_.z - fm::kTargetEyeHeight};
+    const double w = orbit_speed_ / follow_dist_;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      const double a = fm::wrap_pi(orbit_angle_ + orbit_dir_ * w * kDt);
+      const fm::Vec3 p = fm::orbit_point(target_, follow_dist_, a, follow_alt_);
+      if (map_->is_free(p, t) && map_->segment_free(ref_.pos(), p, t) && map_->line_of_sight(p, eye)) {
+        orbit_angle_ = a;
+        goal_vel = fm::Vec3{-std::sin(a), std::cos(a), 0.0} * (orbit_dir_ * orbit_speed_);
+        return p;
+      }
+      orbit_dir_ = -orbit_dir_;
+    }
+    goal_vel = {};
+    return ref_.pos();
+  }
+
+  // ------------------------------------------------------------ depth camera
+  void on_depth(const sensor_msgs::msg::Image &m) {
+    if (++depth_frames_ % 2) return;  // 15 Hz -> 7.5 Hz
+    if (!have_att_ || !lpos_valid_ || state_ == MissionState::IDLE) return;
+    if (m.encoding != "32FC1" || int(m.width) != depth_cam_.width || int(m.height) != depth_cam_.height) {
+      RCLCPP_WARN_ONCE(get_logger(), "unexpected depth image %ux%u %s", m.width, m.height, m.encoding.c_str());
+      return;
+    }
+    const auto *d = reinterpret_cast<const float *>(m.data.data());
+    const auto pts = fm::depth_points(*map_, d, depth_cam_, q_, veh_, depth_cfg_);
+    pending_hits_.insert(pending_hits_.end(), pts.begin(), pts.end());
+    apply_hits();
+  }
+
+  /** Write buffered depth hits unless the planner thread is reading the map. */
+  void apply_hits() {
+    if (plan_future_.valid() || pending_hits_.empty()) return;
+    const double expiry = steady_now() + depth_cfg_.lifetime;
+    for (const auto &p : pending_hits_) map_->add_dynamic(p, depth_cfg_.inflate, expiry);
+    pending_hits_.clear();
+  }
+
+  // --------------------------------------------------------------- helpers
+  bool target_valid() const { return have_target_ && (now() - target_rx_).seconds() < target_timeout_; }
 
   void update_target_motion(bool tgt_ok) {
     if (!tgt_ok) return;
@@ -371,14 +537,16 @@ class MissionManager : public rclcpp::Node {
     stopped_for_ = target_speed_ < stop_speed_ ? stopped_for_ + kDt : 0.0;
   }
 
-  double fallback_bearing() const {
-    // Behind the target when it moves, else the side we approached from.
-    return target_vel_.norm_xy() > stop_speed_ ? std::atan2(-target_vel_.y, -target_vel_.x)
-                                               : approach_bearing_;
+  /** Current target -> drone bearing; behind the target when overhead. */
+  double leash_bearing() const {
+    const fm::Vec3 d = veh_ - target_;
+    if (d.norm_xy() > 0.5) return std::atan2(d.y, d.x);
+    return target_vel_.norm_xy() > stop_speed_ ? std::atan2(-target_vel_.y, -target_vel_.x) : heading_ + M_PI;
   }
 
   void enter_lost() {
-    lost_hold_ = {veh_.x, veh_.y, veh_.z};
+    lost_hold_ = ref_.pos();
+    clear_path();
     transition(MissionState::LOST, "target position stale");
   }
 
@@ -410,8 +578,24 @@ class MissionManager : public rclcpp::Node {
     traj_pub_->publish(sp);
   }
 
-  void send_vehicle_command(uint16_t cmd, float p1, float p2, float p3 = NAN, float p4 = NAN,
-                            float p5 = 0.f, float p7 = 0.f) {
+  void publish_path(const std::vector<fm::Vec3> &path) {
+    nav_msgs::msg::Path msg;
+    msg.header.stamp = now();
+    msg.header.frame_id = "ned_home";
+    for (const auto &p : path) {
+      geometry_msgs::msg::PoseStamped ps;
+      ps.header = msg.header;
+      ps.pose.position.x = p.x;
+      ps.pose.position.y = p.y;
+      ps.pose.position.z = p.z;
+      ps.pose.orientation.w = 1.0;
+      msg.poses.push_back(ps);
+    }
+    path_pub_->publish(msg);
+  }
+
+  void send_vehicle_command(uint16_t cmd, float p1, float p2, float p3 = NAN, float p4 = NAN, float p5 = 0.f,
+                            float p7 = 0.f) {
     VehicleCommand c;
     c.timestamp = now().nanoseconds() / 1000;
     c.command = cmd;
@@ -435,8 +619,8 @@ class MissionManager : public rclcpp::Node {
     if (++gimbal_ticks_ % 20 == 1) send_vehicle_command(kCmdGimbalConfigure, 1, kSrcComponent, -1, -1);
 
     double pitch = -15.0, yaw = 0.0;  // cruise: look ahead and slightly down
-    if (state_ == MissionState::DESCEND || state_ == MissionState::FOLLOW || state_ == MissionState::ORBIT ||
-        state_ == MissionState::LOST) {
+    if (state_ == MissionState::FOLLOW || state_ == MissionState::ORBIT || state_ == MissionState::LOST ||
+        (state_ == MissionState::TRANSIT && (target_ - veh_).norm_xy() < 30.0)) {
       const auto a = fm::gimbal_to(veh_, heading_, target_, gimbal_yaw_limit_);
       pitch = a.pitch_deg;
       yaw = a.yaw_deg;
@@ -461,20 +645,36 @@ class MissionManager : public rclcpp::Node {
     const auto &p = ref_.pos();
     m.setpoint_position = {float(p.x), float(p.y), float(p.z)};
     m.setpoint_yaw = float(yaw_sp_);
+    m.path_points = uint16_t(follower_.path().size());
+    m.path_remaining_m = float(follower_.remaining(ref_.pos()));
     m.message = message_;
     state_pub_->publish(m);
   }
 
   // ----------------------------------------------------------------- state
   fm::Reference ref_;
-  double takeoff_alt_, transit_alt_, follow_dist_, follow_alt_, follow_speed_, orbit_speed_;
+  double max_speed_, max_accel_, takeoff_alt_, follow_dist_, follow_alt_, orbit_speed_;
   double stop_speed_, resume_speed_, stop_time_, target_timeout_, lost_timeout_;
-  double search_r0_, search_spacing_, search_max_r_, search_speed_, yaw_rate_, gimbal_yaw_limit_;
+  double search_r0_, search_spacing_, search_max_r_, search_speed_, search_alt_;
+  double yaw_rate_, gimbal_yaw_limit_, lookahead_, replan_period_, canyon_speed_, rooftop_alt_{0};
   fm::Vec3 home_;
+
+  std::unique_ptr<fm::OccupancyMap> map_;
+  std::unique_ptr<fm::TimeAStar> planner_;
+  fm::PathFollower follower_;
+  std::future<fm::PlanResult> plan_future_;
+  fm::Vec3 pending_goal_{}, plan_goal_{};
+  double plan_time_{-1e9};
+  unsigned plan_gen_{0}, pending_gen_{0};
+  fm::DepthCamera depth_cam_;
+  fm::DepthMapperConfig depth_cfg_;
+  unsigned depth_frames_{0};
+  std::vector<fm::Vec3> pending_hits_;
 
   fm::Vec3 veh_{};
   double heading_{0};
-  bool lpos_valid_{false}, armed_{false}, landed_{true};
+  std::array<float, 4> q_{1, 0, 0, 0};
+  bool lpos_valid_{false}, have_att_{false}, armed_{false}, landed_{true};
   uint8_t nav_state_{0};
 
   fm::Vec3 target_{}, target_vel_{};
@@ -486,20 +686,23 @@ class MissionManager : public rclcpp::Node {
   rclcpp::Time state_since_{0, 0, RCL_ROS_TIME};
   std::string message_{"waiting for start"};
   bool offboard_sent_{false}, offboard_seen_{false};
-  int transit_phase_{0}, search_phase_{0}, return_phase_{0};
+  int search_phase_{0};
   fm::Vec3 takeoff_xy_{}, lost_hold_{}, search_center_{};
-  double yaw_sp_{0}, orbit_angle_{0}, search_angle_{0}, approach_bearing_{0};
+  double yaw_sp_{0}, orbit_angle_{0}, orbit_dir_{1}, search_angle_{0};
   unsigned gimbal_ticks_{0};
 
   rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr lpos_sub_;
+  rclcpp::Subscription<px4_msgs::msg::VehicleAttitude>::SharedPtr att_sub_;
   rclcpp::Subscription<VehicleStatus>::SharedPtr status_sub_;
   rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr land_sub_;
   rclcpp::Subscription<TargetState>::SharedPtr target_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_sub_;
   rclcpp::Publisher<px4_msgs::msg::TrajectorySetpoint>::SharedPtr traj_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr arm_pub_, offboard_pub_;
   rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr land_pub_;
   rclcpp::Publisher<VehicleCommand>::SharedPtr vcmd_pub_;
   rclcpp::Publisher<MissionState>::SharedPtr state_pub_;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_srv_, return_srv_;
   rclcpp::TimerBase::SharedPtr tick_timer_, state_timer_, gimbal_timer_;
 };

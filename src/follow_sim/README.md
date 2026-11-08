@@ -8,7 +8,8 @@ City-block Gazebo scenario for the human-follow drone (PX4 v1.17, Gazebo Harmoni
 cd ~/Autonomous_Stack
 colcon build --symlink-install
 source install/setup.bash
-# optional args: gui:=true teleop:=true qgc:=false mission:=true
+# optional args: gui:=true teleop:=true camera:=true
+#                qgc:=false mission:=true
 ros2 launch follow_sim sim.launch.py
 ```
 
@@ -30,6 +31,7 @@ Run it by hand with `ros2 run follow_sim human_teleop`.
   - `tracking_cam`: 1280×720 RGB, 30 Hz, tilted 34° down, fx = fy = 931.2 px.
   - `depth_cam`: 640×480, 15 Hz, level, 0.2–19.1 m.
 - **Target human** (`target_human`): driven by Gazebo VelocityControl from the keyboard. Buildings block it.
+- **Unmapped tower**: an obstacle that exists in the world but is not in the planner's map, so only the depth camera can find it (`unmapped_obstacles` in `city_map.yaml`).
 - **Pedestrians**: 5 scripted, animated actors that the drone must never follow. They don't appear in Gazebo pose topics.
 
 ## Topics
