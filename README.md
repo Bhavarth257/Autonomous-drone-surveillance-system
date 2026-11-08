@@ -23,18 +23,38 @@ Design and requirements: [docs/design/human_follow_design.md](docs/design/human_
 
 ## Layout
 
-| Folder | What's in it |
-|---|---|
-| `src/follow_sim/` | Gazebo world (generated from `config/city_map.yaml`), drone and gimbal model, keyboard-driven target human, phone-GPS simulator, distractor people |
-| `src/follow_mission/` | Mission state machine (C++) |
-| `src/follow_msgs/` | Messages: `TargetState`, `MissionState` |
-| `src/control_node/` | Setpoint forwarding with PX4 offboard heartbeat and hover failsafe; vehicle commands |
-| `src/hawkeye/` | YOLOv8 person detection and IMM tracking (Phase 4) |
-| `src/target_estimator/` | Pixel detection → 3D position (Phase 4) |
-| `src/px4_msgs/` | PX4 v1.17 message definitions |
-| `src/launch/` | Legacy single-vehicle launch |
-| `tools/` | Live acceptance checks and helpers |
-| `docs/` | Design documents |
+```
+Autonomous_Stack/
+├── src/
+│   ├── follow_sim/            simulation scenario
+│   │   ├── config/
+│   │   │   ├── city_map.yaml  buildings, spawns, people
+│   │   │   └── bridge.yaml    ROS <-> Gazebo topics
+│   │   ├── follow_sim/        teleop, GPS sim, world generator
+│   │   ├── launch/            sim.launch.py
+│   │   ├── models/
+│   │   │   ├── x500_follow/   drone: gimbal + depth camera
+│   │   │   ├── follow_gimbal/ 3-axis gimbal camera
+│   │   │   ├── target_human/  person you drive
+│   │   │   ├── pedestrian/    scripted walkers
+│   │   │   └── casual_female/ distractor person
+│   │   ├── worlds/            city_block.sdf (generated)
+│   │   └── test/
+│   ├── follow_mission/        mission state machine (C++)
+│   │   ├── include/           motion + geometry helpers
+│   │   ├── src/               mission_manager.cpp
+│   │   └── test/
+│   ├── follow_msgs/           TargetState, MissionState
+│   ├── control_node/          PX4 heartbeat, setpoints, commands
+│   ├── hawkeye/               YOLO person detection (Phase 4)
+│   ├── target_estimator/      pixel -> 3D position (Phase 4)
+│   ├── px4_msgs/              PX4 v1.17 messages
+│   └── launch/                legacy single-vehicle launch
+├── tools/                     live checks and helpers
+├── docs/
+│   └── design/                design and requirements
+└── README.md
+```
 
 ## Prerequisites
 
