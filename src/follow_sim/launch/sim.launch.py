@@ -2,7 +2,7 @@
 sim.launch.py — city_block scenario: Gazebo + PX4 SITL + bridges + target sim.
 
   ros2 launch follow_sim sim.launch.py [gui:=true] [teleop:=true] [qgc:=false] [mission:=true]
-                                      [camera:=true]
+                                      [camera:=true] [perception:=true]
                                       [px4_dir:=~/PX4-Autopilot]
 
 Gazebo is started here with our world (drone pre-placed on the pad) and PX4
@@ -139,10 +139,22 @@ def launch_setup(context):
         }],
         output='screen')
 
+    # perception:=false flies on simulator ground truth (for testing planning).
+    use_perception = LaunchConfiguration('perception').perform(context).lower() == 'true'
+    venv_python = os.path.expanduser('~/.venvs/follow_perception/bin/python')
+    if use_perception and not os.path.isfile(venv_python):
+        raise RuntimeError('perception environment missing: run tools/setup_perception.sh '
+                           '(or launch with perception:=false)')
+    perception = ExecuteProcess(
+        cmd=[venv_python, '-m', 'follow_perception.perception_node'],
+        output='screen', name='perception',
+        condition=IfCondition(LaunchConfiguration('perception')))
+
     mission = Node(
         package='follow_mission', executable='mission_manager', name='mission_manager',
         parameters=[{'home_n': city['pad']['y'], 'home_e': city['pad']['x'],
-                     'city_map': os.path.join(share, 'config', 'city_map.yaml')}],
+                     'city_map': os.path.join(share, 'config', 'city_map.yaml'),
+                     'target_topic': '/target/estimate' if use_perception else '/target/ground_truth'}],
         output='screen', condition=IfCondition(LaunchConfiguration('mission')))
 
     control = Node(package='control_node', executable='control_node', output='screen')
@@ -159,7 +171,8 @@ def launch_setup(context):
 
     # Live view of the gimbal camera (rqt is a Qt app: strip the snap vars too)
     camera_view = ExecuteProcess(
-        cmd=['ros2', 'run', 'rqt_image_view', 'rqt_image_view', '/follow/tracking_cam/image'],
+        cmd=['ros2', 'run', 'rqt_image_view', 'rqt_image_view',
+             '/perception/debug_image' if use_perception else '/follow/tracking_cam/image'],
         env=desnapped_env({}),
         name='camera_view',
         condition=IfCondition(LaunchConfiguration('camera')))
@@ -175,7 +188,7 @@ def launch_setup(context):
         # PX4 polls for the world itself; the delay just keeps logs readable.
         TimerAction(period=3.0, actions=[px4]),
         TimerAction(period=6.0, actions=[px4_params]),
-        TimerAction(period=5.0, actions=[control, command, mission, teleop, camera_view, qgc]),
+        TimerAction(period=5.0, actions=[control, command, perception, mission, teleop, camera_view, qgc]),
     ]
 
 
@@ -186,6 +199,8 @@ def generate_launch_description():
                               description='Open a terminal with the human keyboard teleop'),
         DeclareLaunchArgument('qgc', default_value='false', description='Start QGroundControl'),
         DeclareLaunchArgument('mission', default_value='true', description='Start mission_manager'),
+        DeclareLaunchArgument('perception', default_value='true',
+                              description='Find the target with the camera (false: ground truth)'),
         DeclareLaunchArgument('camera', default_value='true',
                               description='Open a live view of the drone camera'),
         DeclareLaunchArgument('px4_dir', default_value='~/PX4-Autopilot'),

@@ -9,7 +9,7 @@ cd ~/Autonomous_Stack
 colcon build --symlink-install
 source install/setup.bash
 # optional args: gui:=true teleop:=true camera:=true
-#                qgc:=false mission:=true
+#                perception:=true qgc:=false mission:=true
 ros2 launch follow_sim sim.launch.py
 ```
 

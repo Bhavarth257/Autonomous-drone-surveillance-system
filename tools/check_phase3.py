@@ -2,7 +2,7 @@
 """
 Phase 3 acceptance check: map-aware flight in the city.
 
-Requires: ros2 launch follow_sim sim.launch.py teleop:=false
+Requires: ros2 launch follow_sim sim.launch.py teleop:=false perception:=false
           (drone landed on the pad, no human_teleop running)
 
   1. Pad -> human at spawn: the planned street holds the unmapped tower, so

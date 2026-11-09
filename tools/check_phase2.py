@@ -2,7 +2,7 @@
 """
 Phase 2 acceptance check: full mission on ground-truth target.
 
-Requires: ros2 launch follow_sim sim.launch.py   (drone landed on the pad,
+Requires: ros2 launch follow_sim sim.launch.py perception:=false   (drone landed on the pad,
 human at its spawn, mission_manager running)
 
   1. /mission/start -> TAKEOFF, TRANSIT, DESCEND, FOLLOW (or ORBIT: human idle)

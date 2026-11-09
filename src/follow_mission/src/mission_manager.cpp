@@ -2,11 +2,16 @@
  * @file mission_manager.cpp
  * @brief Mission state machine for the autonomous human-follow drone.
  *
- *   IDLE -start-> TAKEOFF -> TRANSIT -> FOLLOW <-> ORBIT
- *                               ^         |  ^
- *            target found       |  stale  v  | target back
- *   SEARCH <-15 s- LOST <-------+--------(any of TRANSIT/FOLLOW/ORBIT)
+ *   IDLE -start-> TAKEOFF -> TRANSIT -> ACQUIRE -> FOLLOW <-> ORBIT
+ *                               ^           |          |
+ *                  camera lock  |      15 s |          | no camera lock (1 s)
+ *   SEARCH <---------15 s------ | --- LOST <-----------+
  *   any airborne state -return-> RETURN -> LANDING -> IDLE
+ *
+ * The target comes from perception: GPS-only until the camera locks on
+ * (TargetState.source). TRANSIT only needs GPS; FOLLOW and ORBIT need the
+ * camera. LOST / SEARCH timing is driven by the camera lock, or by the
+ * estimate going stale altogether.
  *
  * Every move is map-aware (Phase 3):
  *  - known buildings come from follow_sim's city_map.yaml, inflated by a
@@ -29,7 +34,8 @@
  *   /fmu/out/vehicle_status_v1           px4_msgs/VehicleStatus
  *   /fmu/out/vehicle_land_detected       px4_msgs/VehicleLandDetected
  *   /follow/depth_cam/depth_image        sensor_msgs/Image (32FC1)
- *   <target_topic>                       follow_msgs/TargetState (NED, PX4 local)
+ *   <target_topic>                       follow_msgs/TargetState (NED, PX4 local; source says
+ *                                        whether it is GPS-only or camera-confirmed)
  * Publications:
  *   /control/trajectory                  px4_msgs/TrajectorySetpoint
  *   /command/{arm,offboard,land}         std_msgs
@@ -88,6 +94,7 @@ const char *state_name(uint8_t s) {
     case MissionState::IDLE: return "IDLE";
     case MissionState::TAKEOFF: return "TAKEOFF";
     case MissionState::TRANSIT: return "TRANSIT";
+    case MissionState::ACQUIRE: return "ACQUIRE";
     case MissionState::FOLLOW: return "FOLLOW";
     case MissionState::ORBIT: return "ORBIT";
     case MissionState::LOST: return "LOST";
@@ -120,6 +127,7 @@ class MissionManager : public rclcpp::Node {
     resume_speed_ = declare_parameter("resume_speed_mps", 0.6);
     stop_time_ = declare_parameter("stop_time_s", 2.0);
     target_timeout_ = declare_parameter("target_timeout_s", 1.0);
+    visual_grace_ = declare_parameter("visual_grace_s", 1.0);
     lost_timeout_ = declare_parameter("lost_timeout_s", 15.0);
     search_r0_ = declare_parameter("search_start_radius_m", 5.0);
     search_spacing_ = declare_parameter("search_spacing_m", 15.0);
@@ -133,7 +141,7 @@ class MissionManager : public rclcpp::Node {
     canyon_speed_ = declare_parameter("canyon_max_speed_mps", 6.0);
     replan_period_ = declare_parameter("replan_period_s", 5.0);
     home_ = {declare_parameter("home_n", 0.0), declare_parameter("home_e", 0.0), 0.0};
-    const auto target_topic = declare_parameter<std::string>("target_topic", "/target/ground_truth");
+    const auto target_topic = declare_parameter<std::string>("target_topic", "/target/estimate");
     const auto city_map_path = declare_parameter<std::string>("city_map", "");
     const bool use_depth = declare_parameter("use_depth_camera", true);
 
@@ -174,6 +182,7 @@ class MissionManager : public rclcpp::Node {
     target_sub_ = create_subscription<TargetState>(target_topic, 10, [this](TargetState::SharedPtr m) {
       target_ = {m->position[0], m->position[1], m->position[2]};
       target_vel_ = {m->velocity[0], m->velocity[1], 0.0};
+      target_visual_ = m->source == TargetState::SOURCE_VISUAL || m->source == TargetState::SOURCE_TRUTH;
       target_rx_ = now();
       have_target_ = true;
     });
@@ -251,7 +260,9 @@ class MissionManager : public rclcpp::Node {
   void tick() {
     const double t = steady_now();
     const bool tgt_ok = target_valid();
-    update_target_motion(tgt_ok);
+    const bool visual = tgt_ok && target_visual_;
+    no_visual_for_ = visual ? 0.0 : no_visual_for_ + kDt;
+    update_target_motion(tgt_ok, visual);
     collect_plan();
     apply_hits();
 
@@ -297,12 +308,34 @@ class MissionManager : public rclcpp::Node {
         const fm::Vec3 dest = standoff(fm::bearing(target_, veh_), t);
         navigate(dest, target_vel_, t, goal, goal_vel);
         face_travel = true;
-        if ((veh_ - dest).norm() < 3.0) transition(MissionState::FOLLOW, "at follow distance");
+        if ((veh_ - dest).norm() < 3.0) {
+          if (visual) {
+            transition(MissionState::FOLLOW, "at follow distance, camera locked");
+          } else {
+            transition(MissionState::ACQUIRE, "at GPS position, looking for the target");
+          }
+        }
+        break;
+      }
+
+      case MissionState::ACQUIRE: {
+        if (visual) {
+          transition(MissionState::FOLLOW, "camera locked on target");
+          break;
+        }
+        if (!tgt_ok) {
+          enter_lost();
+          break;
+        }
+        // Hold the standoff around the GPS fix, camera on it, until a lock.
+        navigate(standoff(leash_bearing(), t), {}, t, goal, goal_vel);
+        yaw_goal = fm::bearing(veh_, target_);
+        if (since_transition() > lost_timeout_) start_search("no camera lock at the GPS position");
         break;
       }
 
       case MissionState::FOLLOW: {
-        if (!tgt_ok) {
+        if (!tgt_ok || no_visual_for_ > visual_grace_) {
           enter_lost();
           break;
         }
@@ -320,7 +353,7 @@ class MissionManager : public rclcpp::Node {
       }
 
       case MissionState::ORBIT: {
-        if (!tgt_ok) {
+        if (!tgt_ok || no_visual_for_ > visual_grace_) {
           enter_lost();
           break;
         }
@@ -338,28 +371,28 @@ class MissionManager : public rclcpp::Node {
       }
 
       case MissionState::LOST: {
-        if (tgt_ok) {
+        if (visual) {
           transition(MissionState::FOLLOW, "target reacquired");
           break;
         }
-        goal = lost_hold_;
-        yaw_goal = fm::bearing(veh_, target_);
-        if (since_transition() > lost_timeout_) {
-          search_center_ = target_;
-          search_angle_ = 0.0;
-          search_phase_ = 0;
-          clear_path();
-          transition(MissionState::SEARCH, "target lost " + std::to_string(int(lost_timeout_)) + " s");
+        if (tgt_ok) {  // no camera lock, but GPS still says where they went
+          navigate(standoff(leash_bearing(), t), {}, t, goal, goal_vel);
+        } else {
+          goal = lost_hold_;
         }
+        yaw_goal = fm::bearing(veh_, target_);
+        if (since_transition() > lost_timeout_)
+          start_search("target lost " + std::to_string(int(lost_timeout_)) + " s");
         break;
       }
 
       case MissionState::SEARCH: {
-        if (tgt_ok) {
+        if (visual) {
           clear_path();
           transition(MissionState::TRANSIT, "target found");
           break;
         }
+        if (tgt_ok) search_center_ = target_;  // keep centring on the latest GPS fix
         ref_.set_v_max(search_speed_);
         yaw_goal = fm::bearing(veh_, search_center_);
         if (search_phase_ == 0) {
@@ -531,10 +564,19 @@ class MissionManager : public rclcpp::Node {
   // --------------------------------------------------------------- helpers
   bool target_valid() const { return have_target_ && (now() - target_rx_).seconds() < target_timeout_; }
 
-  void update_target_motion(bool tgt_ok) {
+  void update_target_motion(bool tgt_ok, bool visual) {
     if (!tgt_ok) return;
     target_speed_ = 0.8 * target_speed_ + 0.2 * target_vel_.norm_xy();
-    stopped_for_ = target_speed_ < stop_speed_ ? stopped_for_ + kDt : 0.0;
+    // Speed from 1 Hz GPS is too noisy to decide the target has stopped.
+    stopped_for_ = visual && target_speed_ < stop_speed_ ? stopped_for_ + kDt : 0.0;
+  }
+
+  void start_search(const std::string &why) {
+    search_center_ = target_;
+    search_angle_ = 0.0;
+    search_phase_ = 0;
+    clear_path();
+    transition(MissionState::SEARCH, why);
   }
 
   /** Current target -> drone bearing; behind the target when overhead. */
@@ -547,7 +589,7 @@ class MissionManager : public rclcpp::Node {
   void enter_lost() {
     lost_hold_ = ref_.pos();
     clear_path();
-    transition(MissionState::LOST, "target position stale");
+    transition(MissionState::LOST, target_valid() ? "camera lost the target" : "target position stale");
   }
 
   bool airborne_state() const {
@@ -620,7 +662,7 @@ class MissionManager : public rclcpp::Node {
 
     double pitch = -15.0, yaw = 0.0;  // cruise: look ahead and slightly down
     if (state_ == MissionState::FOLLOW || state_ == MissionState::ORBIT || state_ == MissionState::LOST ||
-        (state_ == MissionState::TRANSIT && (target_ - veh_).norm_xy() < 30.0)) {
+        state_ == MissionState::ACQUIRE || (state_ == MissionState::TRANSIT && (target_ - veh_).norm_xy() < 30.0)) {
       const auto a = fm::gimbal_to(veh_, heading_, target_, gimbal_yaw_limit_);
       pitch = a.pitch_deg;
       yaw = a.yaw_deg;
@@ -638,6 +680,7 @@ class MissionManager : public rclcpp::Node {
     m.state = state_;
     m.state_name = state_name(state_);
     m.target_valid = target_valid();
+    m.target_visual = target_valid() && target_visual_;
     m.target_age_s = have_target_ ? float((now() - target_rx_).seconds()) : -1.f;
     m.target_distance_m = have_target_ ? float((target_ - veh_).norm_xy()) : -1.f;
     m.target_speed_mps = float(target_speed_);
@@ -679,8 +722,8 @@ class MissionManager : public rclcpp::Node {
 
   fm::Vec3 target_{}, target_vel_{};
   rclcpp::Time target_rx_{0, 0, RCL_ROS_TIME};
-  bool have_target_{false};
-  double target_speed_{0}, stopped_for_{0};
+  bool have_target_{false}, target_visual_{false};
+  double target_speed_{0}, stopped_for_{0}, no_visual_for_{0}, visual_grace_{1.0};
 
   uint8_t state_{MissionState::IDLE};
   rclcpp::Time state_since_{0, 0, RCL_ROS_TIME};

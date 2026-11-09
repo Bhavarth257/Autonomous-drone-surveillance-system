@@ -43,12 +43,12 @@ occupancy map   buildings + 4 m margin, 2 m grid
 depth mapper    unmapped obstacles, 30 s memory
 planner         minimum-time 3D A* -> pruned legs
 
-perception      YOLO person -> ground-ray projection      (Phase 4)
+perception      YOLO person -> ground-ray projection
                 -> multi-person tracker
-                -> target selector (GPS gate + re-ID)
+                -> target selector (GPS match + re-ID)
 
 mission_manager state machine, 20 Hz setpoints
-  IDLE > TAKEOFF > TRANSIT > FOLLOW <> ORBIT
+  IDLE > TAKEOFF > TRANSIT > ACQUIRE > FOLLOW <> ORBIT
   LOST (15 s) > SEARCH (spiral) ; RETURN > LANDING
         |
 control_node    offboard heartbeat + hover failsafe -> PX4
@@ -64,8 +64,9 @@ dashboard       localhost web UI                          (Phase 7)
 | `px4_msgs` | msg | Synced to PX4 v1.17 | keep, resync |
 | `follow_msgs` | msg | TargetState, Track(Array), MissionState, … | new |
 | `control_node` | C++ | Setpoint forwarding + vehicle commands | keep |
-| `hawkeye` | Py | YOLO person detection + IMM tracking | adapt |
-| `target_estimator` | C++ | Pixel → world via ground-plane ray + depth | adapt |
+| `follow_perception` | Py | YOLO people, ground tracker, GPS-matched target lock | done (Phase 4) |
+| `hawkeye` | Py | Older single-target tracker | unused |
+| `target_estimator` | C++ | Older pixel → 3D node | unused |
 | `follow_sim` | Py/SDF | World, people, human teleop, GPS sim | done (Phase 1) |
 | `follow_mission` (lib `follow_planning`) | C++ | Occupancy map, minimum-time planner, depth mapper | done (Phase 3) |
 | `follow_mission` | C++ | Mission state machine, follow/orbit/search | done (Phase 2) |
@@ -78,7 +79,7 @@ dashboard       localhost web UI                          (Phase 7)
 1. ✅ **World**: city block, pad, x500_follow (34° tracking cam + depth cam), keyboard human with GPS, 5 scripted distractors.
 2. ✅ **Mission manager**: state machine + heartbeat, driven by ground-truth target pose.
 3. ✅ **Planning**: known map from city_map.yaml (4 m margin), minimum-time 3D A* (cost = flight time under PX4's 8/3/1.5 m/s limits) with line-of-sight pruning, carrot path following, depth-camera layer for unmapped obstacles, map-aware follow/orbit points with clear sight lines, 6 m/s cap below rooftops so the 18 m depth camera can stop in time.
-4. **Perception**: 4a ground truth → 4b YOLO + ground-ray → 4c GPS-gated selection + re-ID.
+4. ✅ **Perception**: YOLOv8n people → ground-ray projection → Kalman multi-person tracker → GPS-matched lock (position and 5 s displacement against the fix, GPS jumps held out, colour fingerprint vetoes re-acquisition). New ACQUIRE stage; FOLLOW/ORBIT require a camera lock.
 5. **Follow/orbit control**: fixed range, yaw-to-target, velocity feed-forward, obstacle-aware standoff.
 6. **Lost-target & safety**: 15 s timeout, spiral search, min separation, battery RTL.
 7. **Dashboard & evaluation**: live UI; scenario scripts; metrics (range error, ID switches, reacquire time, flight time vs optimum, min clearance).

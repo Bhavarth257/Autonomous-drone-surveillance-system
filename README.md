@@ -14,7 +14,7 @@ Simulation first, then an NVIDIA Jetson on a real x500.
 | 1 | City world, keyboard-driven target, simulated phone GPS, distractor people, gimbal | ✅ |
 | 2 | Mission state machine: take off → transit → follow ⇄ circle → lost → search → return | ✅ |
 | 3 | Map-aware, minimum-time path planning plus depth-camera obstacle avoidance | ✅ |
-| 4 | Camera perception: YOLO person detection, GPS-gated target selection, re-identification | ⏳ |
+| 4 | Camera perception: YOLO person detection, GPS-gated target selection, re-identification | ✅ |
 | 5 | Obstacle-aware follow and circle positions | ⏳ |
 | 6 | Lost-target handling and safety | ⏳ |
 | 7 | Localhost dashboard and evaluation scenarios | ⏳ |
@@ -44,10 +44,11 @@ Autonomous_Stack/
 │   │   ├── include/           map, planner, depth mapper, motion
 │   │   ├── src/               mission_manager.cpp + planning lib
 │   │   └── test/
-│   ├── follow_msgs/           TargetState, MissionState
+│   ├── follow_perception/     find the right person (camera + GPS)
+│   ├── follow_msgs/           TargetState, MissionState, Tracks
 │   ├── control_node/          PX4 heartbeat, setpoints, commands
-│   ├── hawkeye/               YOLO person detection (Phase 4)
-│   ├── target_estimator/      pixel -> 3D position (Phase 4)
+│   ├── hawkeye/               older single-target tracker (unused)
+│   ├── target_estimator/      older pixel -> 3D node (unused)
 │   ├── px4_msgs/              PX4 v1.17 messages
 │   └── launch/                legacy single-vehicle launch
 ├── tools/                     live checks and helpers
@@ -61,6 +62,7 @@ Autonomous_Stack/
 - Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, `ros-jazzy-ros-gz`
 - PX4-Autopilot v1.17 at `~/PX4-Autopilot`, built with `make px4_sitl`
 - `MicroXRCEAgent` on the PATH
+- Perception environment (PyTorch + YOLO, about 6 GB): `tools/setup_perception.sh`
 
 ## Build and run
 
@@ -69,7 +71,7 @@ cd ~/Autonomous_Stack
 colcon build --symlink-install
 source install/setup.bash
 
-# Gazebo + PX4 + bridges + mission manager + teleop window
+# Gazebo + PX4 + perception + mission manager + teleop and camera windows
 ros2 launch follow_sim sim.launch.py
 ```
 
@@ -99,14 +101,19 @@ python3 -m pytest src/follow_sim/test
 # unit tests: motion, map, planner, depth mapper
 colcon test --packages-select follow_mission
 
+# unit tests: projection, tracker, target selection
+python3 -m pytest src/follow_perception/test
+
 # live (simulation running): hover, camera, human drive, GPS error
 python3 tools/check_phase1.py
 
-# live: full mission (close human_teleop first)
-python3 tools/check_phase2.py
+# live checks: close human_teleop first
+# planning checks: launch with perception:=false
+python3 tools/check_phase2.py   # follow, circle, lost, return
+python3 tools/check_phase3.py   # walls, corners, tower
 
-# live: walls, corners, unmapped tower, planned return
-python3 tools/check_phase3.py
+# perception check: launch normally
+python3 tools/check_phase4.py   # right person, look-alike
 ```
 
 ## Third-party assets

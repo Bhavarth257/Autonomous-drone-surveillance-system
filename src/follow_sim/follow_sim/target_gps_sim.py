@@ -80,6 +80,8 @@ class TargetGpsSim(Node):
         gt.position = [p.y - self.home[1], p.x - self.home[0], -p.z]
         gt.velocity = [vn, ve, -msg.twist.twist.linear.z]
         gt.acceleration = [0.0, 0.0, 0.0]
+        gt.source = TargetState.SOURCE_TRUTH
+        gt.track_id = -1
         self.gt_pub.publish(gt)
 
     def step_noise(self):

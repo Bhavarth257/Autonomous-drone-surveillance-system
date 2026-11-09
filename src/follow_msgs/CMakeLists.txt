@@ -8,6 +8,8 @@ find_package(std_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/TargetState.msg"
   "msg/MissionState.msg"
+  "msg/Track.msg"
+  "msg/TrackArray.msg"
   DEPENDENCIES std_msgs
 )
 
