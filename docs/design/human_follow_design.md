@@ -80,8 +80,8 @@ dashboard       localhost web UI                          (Phase 7)
 2. ✅ **Mission manager**: state machine + heartbeat, driven by ground-truth target pose.
 3. ✅ **Planning**: known map from city_map.yaml (4 m margin), minimum-time 3D A* (cost = flight time under PX4's 8/3/1.5 m/s limits) with line-of-sight pruning, carrot path following, depth-camera layer for unmapped obstacles, map-aware follow/orbit points with clear sight lines, 6 m/s cap below rooftops so the 18 m depth camera can stop in time.
 4. ✅ **Perception**: YOLOv8n people → ground-ray projection → Kalman multi-person tracker → GPS-matched lock (position and 5 s displacement against the fix, GPS jumps held out, colour fingerprint vetoes re-acquisition). New ACQUIRE stage; FOLLOW/ORBIT require a camera lock.
-5. **Follow/orbit control**: fixed range, yaw-to-target, velocity feed-forward, obstacle-aware standoff.
-6. **Lost-target & safety**: 15 s timeout, spiral search, min separation, battery RTL.
+5. ✅ **Follow/orbit control**: fixed range, yaw-to-target, velocity feed-forward, obstacle-aware standoff.
+6. ✅ **Lost-target & safety**: 15 s timeout, spiral search above the rooftops, low-battery return at 30 %, pad check before landing (holds while anyone is on it), PX4 failsafe altitude set from the map (tallest building + 6 m), return home on offboard loss.
 7. **Dashboard & evaluation**: live UI; scenario scripts; metrics (range error, ID switches, reacquire time, flight time vs optimum, min clearance).
 
 ## Key risks

@@ -99,10 +99,19 @@ def launch_setup(context):
     # arm (x500 airframe defaults NAV_DLL_ACT=2). Offboard-link loss is still
     # caught by COM_OF_LOSS_T. Set at runtime because rcS's PX4_PARAM_* env
     # override does not take effect in this setup.
+    # If the offboard link dies PX4 flies home by itself: it must clear every
+    # building (PX4's default return altitude here is below the tallest ones)
+    # and must not fall back to a pilot-flown mode, as there is no pilot.
+    rtl_alt = max(b['h'] for b in city['buildings']) + 6.0
+    px4_settings = [('RTL_RETURN_ALT', rtl_alt), ('COM_OBL_RC_ACT', 3)]
+    # PX4 saves the magnetometer bias its EKF learned at every disarm. A
+    # simulated magnetometer has no real offset, so over many flights this only
+    # piles up error until the EKF refuses to initialise.
+    px4_settings += [(f'CAL_MAG{i}_{axis}OFF', 0) for i in range(4) for axis in 'XYZ']
     px4_params = ExecuteProcess(
         cmd=['bash', '-c',
-             'for i in $(seq 1 60); do ./bin/px4-param set NAV_DLL_ACT 0 && exit 0; '
-             'sleep 1; done; echo "px4-param: PX4 not reachable" >&2; exit 1'],
+             'for i in $(seq 1 60); do ./bin/px4-param set NAV_DLL_ACT 0 && break; sleep 1; done; '
+             + ' '.join(f'./bin/px4-param set {k} {v};' for k, v in px4_settings)],
         cwd=px4_build, output='screen', name='px4_params')
 
     agent = ExecuteProcess(

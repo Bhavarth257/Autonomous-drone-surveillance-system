@@ -11,7 +11,8 @@ Each fix scores every confirmed track on two errors:
 Phone GPS occasionally jumps several metres for a few seconds; such fixes are
 held out and never scored, so a jump cannot break a correct lock.
 
-A lock needs one clear winner and is never guessed. Once locked, the lock
+A lock needs one clear winner, proven by the displacement test too: being
+the only person near the fix is not evidence. It is never guessed. Once locked, the lock
 follows the track, and is dropped if the track disappears or stops agreeing
 with the GPS. Appearance only ever vetoes a candidate on re-acquisition.
 """
@@ -23,7 +24,7 @@ DISP_WINDOW_S = 5.0
 COST_CAP = 30.0         # one bad fix (a GPS jump) can't sink a track alone
 SCORE_ALPHA = 0.3       # EMA weight of each new fix
 GATE_M = 15.0           # candidates must be this close to the fix
-MIN_EVALS = 3           # fixes a track needs before it can be locked
+MIN_EVALS = 3           # displacement-tested fixes a track needs before it can be locked
 LOCK_SCORE = 3.0        # winner's score must be below this...
 LOCK_MARGIN = 1.5       # ...and this much better than the runner-up
 UNLOCK_SCORE = 12.0     # locked track scoring worse than this...
@@ -60,6 +61,9 @@ class TargetSelector:
         self.last_rx = t
         if self._is_jump(t, pos):
             return
+        if not self.gps_history:      # first fix, or a relocation restarted the track
+            for tr in tracker.tracks:
+                tr.gps_score, tr.gps_evals = None, 0
         if self.gps_history:
             t0, n0, e0 = self.gps_history[-1]
             if t > t0:
@@ -69,9 +73,9 @@ class TargetSelector:
         self.gps_history = [h for h in self.gps_history if t - h[0] <= DISP_WINDOW_S + 2.0]
 
         for tr in tracker.confirmed():
-            cost = self._cost(tr, t, pos)
+            cost, tested = self._cost(tr, t, pos)
             tr.gps_score = cost if tr.gps_score is None else (1 - SCORE_ALPHA) * tr.gps_score + SCORE_ALPHA * cost
-            tr.gps_evals += 1
+            tr.gps_evals += 1 if tested else 0
 
         if self.target_id >= 0:
             self._check_lock(tracker)
@@ -102,6 +106,7 @@ class TargetSelector:
         if cur is None:
             cur = tr.pos
         cost = float(np.sum((cur - pos) ** 2)) / POS_SIGMA_M**2
+        tested = False
 
         past_fix = min(self.gps_history, key=lambda h: abs(h[0] - (t - DISP_WINDOW_S)))
         if abs(past_fix[0] - (t - DISP_WINDOW_S)) < 1.0:
@@ -109,7 +114,8 @@ class TargetSelector:
             if past_tr is not None:
                 d_gps = pos - np.array(past_fix[1:])
                 cost += float(np.sum(((cur - past_tr) - d_gps) ** 2)) / DISP_SIGMA_M**2
-        return min(cost, COST_CAP)
+                tested = True
+        return min(cost, COST_CAP), tested
 
     # ----------------------------------------------------------------- lock
     def _try_lock(self, tracker, pos):

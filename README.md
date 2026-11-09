@@ -15,8 +15,8 @@ Simulation first, then an NVIDIA Jetson on a real x500.
 | 2 | Mission state machine: take off → transit → follow ⇄ circle → lost → search → return | ✅ |
 | 3 | Map-aware, minimum-time path planning plus depth-camera obstacle avoidance | ✅ |
 | 4 | Camera perception: YOLO person detection, GPS-gated target selection, re-identification | ✅ |
-| 5 | Obstacle-aware follow and circle positions | ⏳ |
-| 6 | Lost-target handling and safety | ⏳ |
+| 5 | Obstacle-aware follow and circle positions | ✅ |
+| 6 | Lost-target handling and safety | ✅ |
 | 7 | Localhost dashboard and evaluation scenarios | ⏳ |
 
 Design and requirements: [docs/design/human_follow_design.md](docs/design/human_follow_design.md)
@@ -114,6 +114,11 @@ python3 tools/check_phase3.py   # walls, corners, tower
 
 # perception check: launch normally
 python3 tools/check_phase4.py   # right person, look-alike
+python3 tools/check_phase5.py   # running, zigzag, stop-go
+python3 tools/check_phase6.py   # search, occupied pad, battery
+
+# failure drill: kills nodes in flight, restart afterwards
+python3 tools/check_failsafe.py
 ```
 
 ## Third-party assets

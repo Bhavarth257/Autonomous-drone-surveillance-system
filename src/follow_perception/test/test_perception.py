@@ -114,7 +114,7 @@ def track_near(tracker, pos):
 def test_locks_on_the_only_person_near_gps():
     s = TargetSelector()
     target = lambda t: (0.0, 0.0)
-    tr = simulate(s, [target], target, 0.0, 6.0, gps_bias=(2.0, -1.0))
+    tr = simulate(s, [target], target, 0.0, 9.0, gps_bias=(2.0, -1.0))
     assert s.target_id == track_near(tr, (0, 0)).id
 
 
@@ -122,6 +122,24 @@ def test_no_lock_when_nobody_matches_gps():
     s = TargetSelector()
     person = lambda t: (30.0, 0.0)
     simulate(s, [person], lambda t: (0.0, 0.0), 0.0, 8.0)
+    assert s.target_id == -1
+
+
+def test_no_lock_before_the_displacement_test_has_run():
+    s = TargetSelector()
+    target = lambda t: (0.0, 0.0)
+    simulate(s, [target], target, 0.0, 4.0)  # plenty of fixes, too little history
+    assert s.target_id == -1
+
+
+def test_no_instant_lock_on_a_stranger_after_a_relocation():
+    # GPS relocates (held out, then accepted) to where a stranger is standing;
+    # the old scores must not carry over and the new position needs fresh proof.
+    s = TargetSelector()
+    stranger = lambda t: (30.0, 0.0)
+    gps = lambda t: (0.0, 0.0) if t < 8.0 else (30.0, 0.0)
+    tr = MultiPersonTracker()
+    simulate(s, [stranger], gps, 0.0, 16.5, tracker=tr)  # just after the 8 s hold ends
     assert s.target_id == -1
 
 
@@ -181,20 +199,20 @@ def test_persistent_shift_is_accepted_as_a_real_move():
 def test_wrong_lock_is_dropped_when_gps_walks_away():
     s = TargetSelector()
     still = lambda t: (0.0, 0.0)
-    gps = lambda t: (0.0, 0.0) if t < 6.0 else (2.0 * (t - 6.0), 0.0)
+    gps = lambda t: (0.0, 0.0) if t < 9.0 else (2.0 * (t - 9.0), 0.0)
     tr = MultiPersonTracker()
-    simulate(s, [still], gps, 0.0, 6.0, tracker=tr)
+    simulate(s, [still], gps, 0.0, 9.0, tracker=tr)
     assert s.target_id >= 0
-    simulate(s, [still], gps, 6.0, 25.0, tracker=tr)
+    simulate(s, [still], gps, 9.0, 28.0, tracker=tr)
     assert s.target_id == -1
 
 
 def test_lock_lost_with_the_track():
     s = TargetSelector()
     target = lambda t: (0.0, 0.0)
-    tr = simulate(s, [target], target, 0.0, 6.0)
+    tr = simulate(s, [target], target, 0.0, 9.0)
     assert s.target_id >= 0
-    simulate(s, [], target, 6.0, 9.5, tracker=tr)
+    simulate(s, [], target, 9.0, 12.5, tracker=tr)
     assert s.target_id == -1
 
 
@@ -205,7 +223,7 @@ def test_reacquire_rejects_someone_who_looks_different():
     t = 0.0
     white = np.array([1.0, 0.0])
     red = np.array([0.0, 1.0])
-    while t < 6.0:
+    while t < 9.0:
         tr.update([Detection(target(t), 10.0, appearance=white)], t)
         s.after_tracking(tr)
         if abs(t - round(t)) < 0.05:
@@ -215,7 +233,7 @@ def test_reacquire_rejects_someone_who_looks_different():
     tr.tracks.clear()
     s.after_tracking(tr)
     assert s.target_id == -1
-    while t < 14.0:
+    while t < 20.0:
         tr.update([Detection(target(t), 10.0, appearance=red)], t)
         s.after_tracking(tr)
         if abs(t - round(t)) < 0.05:

@@ -23,6 +23,9 @@
  *  - a blocked path ahead triggers a replan, and a block within the braking
  *    distance holds position until the new path arrives.
  *
+ * Safety (Phase 6): low battery starts RETURN by itself; RETURN stops short
+ * of the pad, looks at it, and only lands once nobody is standing on it.
+ *
  * Setpoints (position + velocity feed-forward + yaw) go to control_node on
  * /control/trajectory at 20 Hz; control_node owns the PX4 offboard heartbeat
  * and hovers if this node stalls for 500 ms. Arm/offboard/land go through
@@ -33,6 +36,8 @@
  *   /fmu/out/vehicle_attitude            px4_msgs/VehicleAttitude
  *   /fmu/out/vehicle_status_v1           px4_msgs/VehicleStatus
  *   /fmu/out/vehicle_land_detected       px4_msgs/VehicleLandDetected
+ *   /fmu/out/battery_status_v1           px4_msgs/BatteryStatus
+ *   /perception/tracks                   follow_msgs/TrackArray (is the pad clear?)
  *   /follow/depth_cam/depth_image        sensor_msgs/Image (32FC1)
  *   <target_topic>                       follow_msgs/TargetState (NED, PX4 local; source says
  *                                        whether it is GPS-only or camera-confirmed)
@@ -55,7 +60,9 @@
 
 #include <follow_msgs/msg/mission_state.hpp>
 #include <follow_msgs/msg/target_state.hpp>
+#include <follow_msgs/msg/track_array.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <px4_msgs/msg/battery_status.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_attitude.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
@@ -141,6 +148,10 @@ class MissionManager : public rclcpp::Node {
     canyon_speed_ = declare_parameter("canyon_max_speed_mps", 6.0);
     replan_period_ = declare_parameter("replan_period_s", 5.0);
     home_ = {declare_parameter("home_n", 0.0), declare_parameter("home_e", 0.0), 0.0};
+    battery_return_ = declare_parameter("battery_return_fraction", 0.30);
+    pad_check_dist_ = declare_parameter("pad_check_distance_m", 8.0);
+    pad_clear_radius_ = declare_parameter("pad_clear_radius_m", 3.0);
+    pad_clear_time_ = declare_parameter("pad_clear_time_s", 2.0);
     const auto target_topic = declare_parameter<std::string>("target_topic", "/target/estimate");
     const auto city_map_path = declare_parameter<std::string>("city_map", "");
     const bool use_depth = declare_parameter("use_depth_camera", true);
@@ -175,6 +186,20 @@ class MissionManager : public rclcpp::Node {
         "/fmu/out/vehicle_status_v1", px4_qos, [this](VehicleStatus::SharedPtr m) {
           armed_ = m->arming_state == VehicleStatus::ARMING_STATE_ARMED;
           nav_state_ = m->nav_state;
+        });
+    battery_sub_ = create_subscription<px4_msgs::msg::BatteryStatus>(
+        "/fmu/out/battery_status_v1", px4_qos, [this](px4_msgs::msg::BatteryStatus::SharedPtr m) {
+          // A single dip must not abort the mission: smooth it.
+          if (m->connected && m->remaining >= 0.f)
+            battery_ = battery_ < 0.0 ? m->remaining : 0.95 * battery_ + 0.05 * m->remaining;
+        });
+    tracks_sub_ = create_subscription<follow_msgs::msg::TrackArray>(
+        "/perception/tracks", 10, [this](follow_msgs::msg::TrackArray::SharedPtr m) {
+          bool occupied = false;
+          for (const auto &tr : m->tracks)
+            occupied |= std::hypot(tr.position[0] - home_.x, tr.position[1] - home_.y) < pad_clear_radius_;
+          pad_occupied_ = occupied;
+          tracks_rx_ = now();
         });
     land_sub_ = create_subscription<px4_msgs::msg::VehicleLandDetected>(
         "/fmu/out/vehicle_land_detected", px4_qos,
@@ -227,6 +252,9 @@ class MissionManager : public rclcpp::Node {
     } else if (!landed_) {
       res->success = false;
       res->message = "vehicle is not landed";
+    } else if (battery_ >= 0.0 && battery_ <= battery_return_) {
+      res->success = false;
+      res->message = "battery too low to start";
     } else if (!target_valid()) {
       res->success = false;
       res->message = "no target position";
@@ -249,6 +277,7 @@ class MissionManager : public rclcpp::Node {
       res->message = std::string("nothing to return from (") + state_name(state_) + ")";
     } else {
       clear_path();
+      return_phase_ = ReturnPhase::kToCheckPoint;
       transition(MissionState::RETURN, "return requested");
       res->success = true;
       res->message = "returning home";
@@ -271,6 +300,12 @@ class MissionManager : public rclcpp::Node {
       transition(MissionState::IDLE, "PX4 left offboard (nav_state " + std::to_string(nav_state_) +
                                          ") - mission aborted");
       return;
+    }
+
+    if (airborne_state() && state_ != MissionState::RETURN && battery_ >= 0.0 && battery_ <= battery_return_) {
+      clear_path();
+      return_phase_ = ReturnPhase::kToCheckPoint;
+      transition(MissionState::RETURN, "battery low (" + std::to_string(int(battery_ * 100)) + " %), returning home");
     }
 
     fm::Vec3 goal = ref_.pos();
@@ -412,13 +447,37 @@ class MissionManager : public rclcpp::Node {
       }
 
       case MissionState::RETURN: {
-        const fm::Vec3 dest{home_.x, home_.y, -takeoff_alt_};
-        navigate(dest, {}, t, goal, goal_vel);
-        face_travel = true;
-        if ((veh_ - dest).norm_xy() < 0.5 && std::abs(veh_.z - dest.z) < 0.5 && ref_.vel().norm() < 0.5) {
-          land_pub_->publish(std_msgs::msg::Empty());
-          clear_path();
-          transition(MissionState::LANDING, "over pad, landing");
+        const fm::Vec3 over_pad{home_.x, home_.y, -takeoff_alt_};
+        if (return_phase_ == ReturnPhase::kToCheckPoint) {
+          // Stop short of the pad, on the side we arrive from, to look at it.
+          const fm::Vec3 check = pad_check_point(t);
+          navigate(check, {}, t, goal, goal_vel);
+          face_travel = true;
+          if ((veh_ - check).norm() < 1.5) {
+            return_phase_ = ReturnPhase::kCheckingPad;
+            pad_clear_for_ = 0.0;
+            clear_path();
+            RCLCPP_INFO(get_logger(), "at pad check point, looking at the pad");
+          }
+        } else if (return_phase_ == ReturnPhase::kCheckingPad) {
+          goal = ref_.pos();
+          yaw_goal = fm::bearing(veh_, home_);
+          pad_clear_for_ = pad_occupied() ? 0.0 : pad_clear_for_ + kDt;
+          if (pad_occupied())
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "someone is on the pad: holding");
+          if (pad_clear_for_ > pad_clear_time_ &&
+              std::abs(fm::wrap_pi(heading_ - fm::bearing(veh_, home_))) < kMaxTravelYawErr) {
+            return_phase_ = ReturnPhase::kToPad;
+            RCLCPP_INFO(get_logger(), "pad clear");
+          }
+        } else {
+          navigate(over_pad, {}, t, goal, goal_vel);
+          yaw_goal = fm::bearing(veh_, home_);
+          if ((veh_ - over_pad).norm_xy() < 0.5 && std::abs(veh_.z - over_pad.z) < 0.5 && ref_.vel().norm() < 0.5) {
+            land_pub_->publish(std_msgs::msg::Empty());
+            clear_path();
+            transition(MissionState::LANDING, "over pad, landing");
+          }
         }
         break;
       }
@@ -511,6 +570,19 @@ class MissionManager : public rclcpp::Node {
     ++plan_gen_;
     follower_.set({});
     publish_path({});
+  }
+
+  /** Where to stop and look at the pad: on the approach side, clear of obstacles. */
+  fm::Vec3 pad_check_point(double t) {
+    const fm::Vec3 pad{home_.x, home_.y, 0.0};
+    fm::Vec3 p;
+    fm::safe_standoff(*map_, pad, pad_check_dist_, takeoff_alt_, fm::bearing(pad, veh_), t, p);
+    return p;
+  }
+
+  /** Someone within the clear radius of the pad. Without perception nobody can be seen. */
+  bool pad_occupied() const {
+    return pad_occupied_ && (now() - tracks_rx_).seconds() < 1.0;
   }
 
   /** Map-aware follow point, preferring `bearing` (target -> drone). */
@@ -661,6 +733,9 @@ class MissionManager : public rclcpp::Node {
     if (++gimbal_ticks_ % 20 == 1) send_vehicle_command(kCmdGimbalConfigure, 1, kSrcComponent, -1, -1);
 
     double pitch = -15.0, yaw = 0.0;  // cruise: look ahead and slightly down
+    if (state_ == MissionState::RETURN && return_phase_ != ReturnPhase::kToCheckPoint) {
+      pitch = fm::gimbal_to(veh_, heading_, home_, gimbal_yaw_limit_).pitch_deg;  // watch the pad
+    } else
     if (state_ == MissionState::FOLLOW || state_ == MissionState::ORBIT || state_ == MissionState::LOST ||
         state_ == MissionState::ACQUIRE || (state_ == MissionState::TRANSIT && (target_ - veh_).norm_xy() < 30.0)) {
       const auto a = fm::gimbal_to(veh_, heading_, target_, gimbal_yaw_limit_);
@@ -733,6 +808,14 @@ class MissionManager : public rclcpp::Node {
   fm::Vec3 takeoff_xy_{}, lost_hold_{}, search_center_{};
   double yaw_sp_{0}, orbit_angle_{0}, orbit_dir_{1}, search_angle_{0};
   unsigned gimbal_ticks_{0};
+
+  enum class ReturnPhase { kToCheckPoint, kCheckingPad, kToPad };
+  ReturnPhase return_phase_{ReturnPhase::kToCheckPoint};
+  double battery_{-1.0}, battery_return_, pad_check_dist_, pad_clear_radius_, pad_clear_time_, pad_clear_for_{0};
+  bool pad_occupied_{false};
+  rclcpp::Time tracks_rx_{0, 0, RCL_ROS_TIME};
+  rclcpp::Subscription<px4_msgs::msg::BatteryStatus>::SharedPtr battery_sub_;
+  rclcpp::Subscription<follow_msgs::msg::TrackArray>::SharedPtr tracks_sub_;
 
   rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr lpos_sub_;
   rclcpp::Subscription<px4_msgs::msg::VehicleAttitude>::SharedPtr att_sub_;
