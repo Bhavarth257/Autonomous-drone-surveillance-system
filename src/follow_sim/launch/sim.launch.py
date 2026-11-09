@@ -159,6 +159,13 @@ def launch_setup(context):
         output='screen', name='perception',
         condition=IfCondition(LaunchConfiguration('perception')))
 
+    dashboard = Node(
+        package='follow_dashboard', executable='dashboard_node', name='dashboard_node',
+        parameters=[{'port': int(LaunchConfiguration('dashboard_port').perform(context)),
+                     'city_map': os.path.join(share, 'config', 'city_map.yaml'),
+                     'image_topic': '/perception/debug_image' if use_perception else '/follow/tracking_cam/image'}],
+        output='screen', condition=IfCondition(LaunchConfiguration('dashboard')))
+
     mission = Node(
         package='follow_mission', executable='mission_manager', name='mission_manager',
         parameters=[{'home_n': city['pad']['y'], 'home_e': city['pad']['x'],
@@ -197,7 +204,7 @@ def launch_setup(context):
         # PX4 polls for the world itself; the delay just keeps logs readable.
         TimerAction(period=3.0, actions=[px4]),
         TimerAction(period=6.0, actions=[px4_params]),
-        TimerAction(period=5.0, actions=[control, command, perception, mission, teleop, camera_view, qgc]),
+        TimerAction(period=5.0, actions=[control, command, perception, mission, dashboard, teleop, camera_view, qgc]),
     ]
 
 
@@ -210,6 +217,9 @@ def generate_launch_description():
         DeclareLaunchArgument('mission', default_value='true', description='Start mission_manager'),
         DeclareLaunchArgument('perception', default_value='true',
                               description='Find the target with the camera (false: ground truth)'),
+        DeclareLaunchArgument('dashboard', default_value='true',
+                              description='Serve the web dashboard on localhost'),
+        DeclareLaunchArgument('dashboard_port', default_value='8080'),
         DeclareLaunchArgument('camera', default_value='true',
                               description='Open a live view of the drone camera'),
         DeclareLaunchArgument('px4_dir', default_value='~/PX4-Autopilot'),

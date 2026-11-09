@@ -95,6 +95,7 @@ class PerceptionNode(Node):
         self.gimbal_buf = TimedBuffer()
         self.ref = None              # (lat, lon) of the PX4 local origin
         self.frames = 0
+        self.logged_target = -1
 
         qos = qos_profile_sensor_data
         self.create_subscription(Image, '/follow/tracking_cam/image', self.on_image, qos)
@@ -190,6 +191,9 @@ class PerceptionNode(Node):
         self.est_pub.publish(msg)
 
     def publish_tracks(self, stamp):
+        if self.selector.target_id != self.logged_target:  # every lock change, with its reason
+            self.logged_target = self.selector.target_id
+            self.get_logger().info(f'target lock: {self.selector.status}')
         msg = TrackArray()
         msg.header.stamp = stamp
         msg.header.frame_id = 'ned_home'

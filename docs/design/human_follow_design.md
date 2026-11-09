@@ -54,7 +54,7 @@ mission_manager state machine, 20 Hz setpoints
 control_node    offboard heartbeat + hover failsafe -> PX4
 command_node    arm / offboard / land               -> PX4
 
-dashboard       localhost web UI                          (Phase 7)
+dashboard       localhost web UI: state, map, camera, Go / Return
 ```
 
 ## Packages
@@ -65,12 +65,10 @@ dashboard       localhost web UI                          (Phase 7)
 | `follow_msgs` | msg | TargetState, Track(Array), MissionState, … | new |
 | `control_node` | C++ | Setpoint forwarding + vehicle commands | keep |
 | `follow_perception` | Py | YOLO people, ground tracker, GPS-matched target lock | done (Phase 4) |
-| `hawkeye` | Py | Older single-target tracker | unused |
-| `target_estimator` | C++ | Older pixel → 3D node | unused |
 | `follow_sim` | Py/SDF | World, people, human teleop, GPS sim | done (Phase 1) |
 | `follow_mission` (lib `follow_planning`) | C++ | Occupancy map, minimum-time planner, depth mapper | done (Phase 3) |
 | `follow_mission` | C++ | Mission state machine, follow/orbit/search | done (Phase 2) |
-| `follow_dashboard` | Py + web | Localhost dashboard | new |
+| `follow_dashboard` | Py + web | Localhost dashboard (standard library only) | done (Phase 7) |
 | `sitl_launch` | launch | One-command bring-up | adapt |
 
 ## Phases
@@ -82,7 +80,7 @@ dashboard       localhost web UI                          (Phase 7)
 4. ✅ **Perception**: YOLOv8n people → ground-ray projection → Kalman multi-person tracker → GPS-matched lock (position and 5 s displacement against the fix, GPS jumps held out, colour fingerprint vetoes re-acquisition). New ACQUIRE stage; FOLLOW/ORBIT require a camera lock.
 5. ✅ **Follow/orbit control**: fixed range, yaw-to-target, velocity feed-forward, obstacle-aware standoff.
 6. ✅ **Lost-target & safety**: 15 s timeout, spiral search above the rooftops, low-battery return at 30 %, pad check before landing (holds while anyone is on it), PX4 failsafe altitude set from the map (tallest building + 6 m), return home on offboard loss.
-7. **Dashboard & evaluation**: live UI; scenario scripts; metrics (range error, ID switches, reacquire time, flight time vs optimum, min clearance).
+7. ✅ **Dashboard & evaluation**: live UI; scenario scripts; metrics (range error, ID switches, reacquire time, flight time vs optimum, min clearance).
 
 ## Key risks
 

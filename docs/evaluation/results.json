@@ -1,0 +1,209 @@
+[
+  {
+    "transit": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 5.07,
+      "flight_s": 29.1,
+      "lock_s": 29.1,
+      "planned_path_m": 155.8,
+      "optimum_s": 26.0,
+      "time_vs_optimum": 1.12
+    },
+    "straight walk": {
+      "range_err_mean_m": 0.69,
+      "range_err_max_m": 2.58,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 17.89
+    },
+    "stop and go": {
+      "range_err_mean_m": 0.59,
+      "range_err_max_m": 2.21,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 21.95
+    },
+    "round a corner": {
+      "range_err_mean_m": 0.36,
+      "range_err_max_m": 2.89,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 3.05
+    },
+    "look-alike crossing": {
+      "range_err_mean_m": 0.41,
+      "range_err_max_m": 1.2,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 40.23
+    },
+    "vanishes and returns": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 31.87,
+      "refind_s": 7.4
+    },
+    "return home": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 4.61,
+      "pad_error_m": 0.18
+    },
+    "relock_after_move_s": [
+      19.7,
+      33.3
+    ]
+  },
+  {
+    "transit": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 5.49,
+      "flight_s": 29.2,
+      "lock_s": 34.4,
+      "planned_path_m": 156.8,
+      "optimum_s": 26.1,
+      "time_vs_optimum": 1.12
+    },
+    "straight walk": {
+      "range_err_mean_m": 1.17,
+      "range_err_max_m": 4.57,
+      "locked_pct": 43.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 12.66
+    },
+    "stop and go": {
+      "range_err_mean_m": 0.67,
+      "range_err_max_m": 2.34,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 23.75
+    },
+    "round a corner": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": 8.5,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 15.04
+    },
+    "look-alike crossing": {
+      "range_err_mean_m": 1.0,
+      "range_err_max_m": 2.44,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 35.54
+    },
+    "vanishes and returns": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": null,
+      "id_switches": 0,
+      "min_clearance_m": 28.73,
+      "refind_s": null
+    },
+    "return home": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": null,
+      "id_switches": 0,
+      "min_clearance_m": 4.5,
+      "pad_error_m": 0.03
+    },
+    "relock_after_move_s": [
+      null,
+      40.8
+    ]
+  },
+  {
+    "transit": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 5.02,
+      "flight_s": 31.6,
+      "lock_s": 31.6,
+      "planned_path_m": 159.1,
+      "optimum_s": 26.5,
+      "time_vs_optimum": 1.19
+    },
+    "straight walk": {
+      "range_err_mean_m": 1.01,
+      "range_err_max_m": 2.07,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 16.05
+    },
+    "stop and go": {
+      "range_err_mean_m": 1.14,
+      "range_err_max_m": 2.9,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 13.67
+    },
+    "round a corner": {
+      "range_err_mean_m": 0.26,
+      "range_err_max_m": 1.54,
+      "locked_pct": 83.3,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 4.92
+    },
+    "look-alike crossing": {
+      "range_err_mean_m": 0.72,
+      "range_err_max_m": 2.39,
+      "locked_pct": 100.0,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 35.13
+    },
+    "vanishes and returns": {
+      "range_err_mean_m": 0.67,
+      "range_err_max_m": 0.67,
+      "locked_pct": null,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 39.52,
+      "refind_s": 7.1
+    },
+    "return home": {
+      "range_err_mean_m": null,
+      "range_err_max_m": null,
+      "locked_pct": null,
+      "wrong_person_pct": 0.0,
+      "id_switches": 0,
+      "min_clearance_m": 1.28,
+      "pad_error_m": 0.09
+    },
+    "relock_after_move_s": [
+      22.6,
+      15.5
+    ]
+  }
+]
