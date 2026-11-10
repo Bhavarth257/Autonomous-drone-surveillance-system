@@ -12,3 +12,6 @@ __pycache__/
 
 # PX4 / Gazebo run artefacts
 *.ulg
+
+# Hardware buying lists (kept local)
+docs/hardware/
