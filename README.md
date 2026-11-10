@@ -52,16 +52,37 @@ ros2 launch follow_sim sim.launch.py
 
 This starts Gazebo, PX4, perception, the mission manager, the dashboard, and windows for the keyboard and the camera.
 
-| Launch option | Default | Purpose |
-|---|---|---|
-| `gui` | `true` | Gazebo window |
-| `teleop` | `true` | Terminal for driving the person |
-| `camera` | `true` | Live camera window |
-| `perception` | `true` | `false` flies on simulator ground truth, for testing planning alone |
-| `mission` | `true` | Mission manager |
-| `dashboard`, `dashboard_port` | `true`, `8080` | Web dashboard |
-| `qgc` | `false` | QGroundControl |
-| `px4_dir` | `~/PX4-Autopilot` | PX4 location |
+Options go on the end of the launch command, written as `name:=value`. These are the defaults:
+
+```text
+Windows
+  gui:=true                    Gazebo window
+  teleop:=true                 terminal for driving the person
+  camera:=true                 live camera view
+  qgc:=false                   QGroundControl
+
+System
+  perception:=true             false flies on simulator ground truth, to test planning alone
+  mission:=true                mission manager
+  dashboard:=true              web dashboard
+  dashboard_port:=8080         dashboard port
+
+Paths
+  px4_dir:=~/PX4-Autopilot     where PX4 is installed
+```
+
+Common combinations:
+
+```bash
+# Before running the check scripts: no keyboard window
+ros2 launch follow_sim sim.launch.py teleop:=false
+
+# Test planning only, without the camera or YOLO
+ros2 launch follow_sim sim.launch.py teleop:=false perception:=false
+
+# No windows at all
+ros2 launch follow_sim sim.launch.py gui:=false teleop:=false camera:=false
+```
 
 ### Fly a mission
 
