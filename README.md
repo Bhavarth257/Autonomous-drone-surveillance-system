@@ -273,19 +273,36 @@ More detail is in [`src/follow_sim/README.md`](src/follow_sim/README.md).
 ```
 Autonomous_Stack/
 ├── src/
-│   ├── follow_sim/         world, map, people, GPS sim, obstacle spawner, launch
-│   ├── follow_mission/     mission manager and planning library (C++)
-│   ├── follow_perception/  YOLO, tracker, target selection
-│   ├── follow_dashboard/   localhost web dashboard
-│   ├── follow_msgs/        TargetState, Track, TrackArray, MissionState
-│   ├── control_node/       flight_control_node and command_node
-│   ├── px4_msgs/           PX4 v1.17 messages
-│   └── launch/             legacy single-vehicle launch
-├── tools/                  live checks, scored evaluation, helpers
-└── docs/
-    ├── design/             design and requirements
-    ├── evaluation/         scored results
-    └── images/             README images
+│   ├── follow_sim/            simulation scenario
+│   │   ├── config/
+│   │   │   ├── city_map.yaml  buildings, spawns, people
+│   │   │   └── bridge.yaml    ROS <-> Gazebo topics
+│   │   ├── follow_sim/        teleop, GPS sim, obstacle spawner, world generator
+│   │   ├── launch/            sim.launch.py
+│   │   ├── models/
+│   │   │   ├── x500_follow/   drone: gimbal + depth camera
+│   │   │   ├── follow_gimbal/ 3-axis gimbal camera
+│   │   │   ├── target_human/  person you drive
+│   │   │   ├── pedestrian/    scripted walkers
+│   │   │   └── casual_female/ distractor person
+│   │   ├── worlds/            city_block.sdf (generated)
+│   │   └── test/
+│   ├── follow_mission/        mission + planning (C++)
+│   │   ├── include/           map, planner, depth mapper, motion
+│   │   ├── src/               mission_manager.cpp + planning lib
+│   │   └── test/
+│   ├── follow_perception/     find the right person (camera + GPS)
+│   ├── follow_dashboard/      localhost web dashboard
+│   ├── follow_msgs/           TargetState, Track, TrackArray, MissionState
+│   ├── control_node/          PX4 heartbeat, setpoints, commands
+│   ├── px4_msgs/              PX4 v1.17 messages
+│   └── launch/                legacy single-vehicle launch
+├── tools/                     live checks, scored evaluation, helpers
+├── docs/
+│   ├── design/                design and requirements
+│   ├── evaluation/            scored results (results.md)
+│   └── images/                README images
+└── README.md
 ```
 
 ## Tests and evaluation
