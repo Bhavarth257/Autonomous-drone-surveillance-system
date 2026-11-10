@@ -25,6 +25,8 @@ NVIDIA Jetson later.
 | R9 | Mission ends on an operator **Return** command (RTL + land) |
 | R10 | Live Gazebo GUI + a localhost web dashboard (state, telemetry, Go / Return) |
 | R11 | Compute-heavy code in C++; YOLO keeps a TensorRT path for Jetson |
+| R12 | Random obstacles can be added from the dashboard; the drone must find them with its depth camera alone |
+| R13 | The person's GPS position is on the dashboard from start-up, before Go |
 
 ## Architecture
 
@@ -54,7 +56,8 @@ mission_manager state machine, 20 Hz setpoints
 control_node    offboard heartbeat + hover failsafe -> PX4
 command_node    arm / offboard / land               -> PX4
 
-dashboard       localhost web UI: state, map, camera, Go / Return
+dashboard       localhost web UI: state, map, GPS, camera, Go / Return, add obstacles
+obstacle_spawner (sim only) random obstacles into Gazebo; never told to the planner
 ```
 
 ## Packages
@@ -81,6 +84,13 @@ dashboard       localhost web UI: state, map, camera, Go / Return
 5. ✅ **Follow/orbit control**: fixed range, yaw-to-target, velocity feed-forward, obstacle-aware standoff.
 6. ✅ **Lost-target & safety**: 15 s timeout, spiral search above the rooftops, low-battery return at 30 %, pad check before landing (holds while anyone is on it), PX4 failsafe altitude set from the map (tallest building + 6 m), return home on offboard loss.
 7. ✅ **Dashboard & evaluation**: live UI; scenario scripts; metrics (range error, ID switches, reacquire time, flight time vs optimum, min clearance).
+
+## After Phase 7
+
+- World grown to 30 buildings. The ten original blocks stayed put, so the checks in `tools/` still apply.
+- Dashboard: person's GPS from start-up, add / clear random obstacles, and what the depth camera has seen (`/mission/sensed_obstacles`).
+- Path following slows for corners. It used to take right angles at full speed and overshoot by over 5 m, more than the 4 m margin.
+- Margin "escape" tightened: occupied cells may only be crossed to leave occupied space the drone is already in, by the nearest edge, and never re-entered. Before these two fixes, one return flight passed 1.28 m from `b_c`, and an obstacle added in flight caused a wall strike.
 
 ## Key risks
 

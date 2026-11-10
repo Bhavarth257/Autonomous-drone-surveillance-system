@@ -14,6 +14,7 @@ find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
@@ -25,7 +26,7 @@ target_compile_options(follow_planning PRIVATE -O2)
 
 add_executable(mission_manager src/mission_manager.cpp)
 target_link_libraries(mission_manager follow_planning)
-ament_target_dependencies(mission_manager rclcpp px4_msgs follow_msgs std_msgs std_srvs sensor_msgs nav_msgs)
+ament_target_dependencies(mission_manager rclcpp px4_msgs follow_msgs std_msgs std_srvs sensor_msgs nav_msgs geometry_msgs)
 
 install(TARGETS mission_manager DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)

@@ -47,6 +47,8 @@
  *   /fmu/in/vehicle_command              px4_msgs/VehicleCommand (gimbal)
  *   /mission/state                       follow_msgs/MissionState (10 Hz)
  *   /mission/path                        nav_msgs/Path (NED, on every new plan)
+ *   /mission/sensed_obstacles            geometry_msgs/PoseArray (NED, 2 Hz): what the depth
+ *                                        camera has added to the map, one point per column
  * Services:
  *   /mission/start, /mission/return      std_srvs/Trigger
  */
@@ -57,10 +59,12 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 #include <follow_msgs/msg/mission_state.hpp>
 #include <follow_msgs/msg/target_state.hpp>
 #include <follow_msgs/msg/track_array.hpp>
+#include <geometry_msgs/msg/pose_array.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <px4_msgs/msg/battery_status.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
@@ -95,6 +99,7 @@ constexpr uint16_t kCmdGimbalPitchYaw = 1000;
 constexpr uint16_t kCmdGimbalConfigure = 1001;
 constexpr double kMaxTravelYawErr = 0.6;  // rad: turn toward travel before moving
 constexpr double kEscape = 4.0;           // m: may start inside occupied space, must leave within this
+constexpr double kMinPathSpeed = 1.5;     // m/s: floor when slowing for corners, so a path always finishes
 
 const char *state_name(uint8_t s) {
   switch (s) {
@@ -143,6 +148,7 @@ class MissionManager : public rclcpp::Node {
     yaw_rate_ = declare_parameter("yaw_rate_dps", 90.0) * M_PI / 180.0;
     gimbal_yaw_limit_ = declare_parameter("gimbal_yaw_limit_deg", 20.0);
     lookahead_ = declare_parameter("path_lookahead_m", 4.0);
+    corner_tol_ = declare_parameter("path_corner_tolerance_m", 1.0);
     // Below rooftops unmapped obstacles can appear; fly no faster than the
     // 18 m depth camera can stop for (v^2 / 2a + 4 m margin + latency).
     canyon_speed_ = declare_parameter("canyon_max_speed_mps", 6.0);
@@ -224,6 +230,7 @@ class MissionManager : public rclcpp::Node {
     vcmd_pub_ = create_publisher<VehicleCommand>("/fmu/in/vehicle_command", px4_qos);
     state_pub_ = create_publisher<MissionState>("/mission/state", 10);
     path_pub_ = create_publisher<nav_msgs::msg::Path>("/mission/path", rclcpp::QoS(1).transient_local());
+    sensed_pub_ = create_publisher<geometry_msgs::msg::PoseArray>("/mission/sensed_obstacles", 10);
 
     start_srv_ = create_service<std_srvs::srv::Trigger>(
         "/mission/start", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
@@ -235,6 +242,7 @@ class MissionManager : public rclcpp::Node {
     tick_timer_ = create_wall_timer(50ms, [this]() { tick(); });
     state_timer_ = create_wall_timer(100ms, [this]() { publish_state(); });
     gimbal_timer_ = create_wall_timer(100ms, [this]() { update_gimbal(); });
+    sensed_timer_ = create_wall_timer(500ms, [this]() { publish_sensed(); });
     RCLCPP_INFO(get_logger(), "mission_manager ready: %zu buildings, grid %dx%dx%d @ %.1f m, target %s, depth %s",
                 city.buildings.size(), map_->nx(), map_->ny(), map_->nz(), mc.res, target_topic.c_str(),
                 use_depth ? "on" : "off");
@@ -517,7 +525,9 @@ class MissionManager : public rclcpp::Node {
     const fm::Vec3 from = ref_.pos();
     const double v_cap = -from.z < rooftop_alt_ ? std::min(max_speed_, canyon_speed_) : max_speed_;
     ref_.set_v_max(v_cap);
-    if (map_->segment_free(from, dest, t, true, kEscape)) {
+    // Direct flight only from free space: getting out of a margin or a fresh
+    // detection goes through the planner, which leaves by the nearest edge.
+    if (map_->segment_free(from, dest, t)) {
       if (!follower_.empty()) clear_path();
       goal = dest;
       goal_vel = dest_vel;
@@ -539,7 +549,9 @@ class MissionManager : public rclcpp::Node {
       goal_vel = {};
       return;
     }
-    follower_.carrot(from, lookahead_, v_cap, max_accel_, goal, goal_vel);
+    follower_.carrot(from, lookahead_, v_cap, max_accel_, goal, goal_vel, corner_tol_);
+    // Otherwise the pull toward the carrot adds speed back on top of the corner limit.
+    ref_.set_v_max(std::min(v_cap, std::max(goal_vel.norm(), kMinPathSpeed)));
   }
 
   void request_plan(const fm::Vec3 &from, const fm::Vec3 &dest, double t) {
@@ -629,8 +641,34 @@ class MissionManager : public rclcpp::Node {
   void apply_hits() {
     if (plan_future_.valid() || pending_hits_.empty()) return;
     const double expiry = steady_now() + depth_cfg_.lifetime;
-    for (const auto &p : pending_hits_) map_->add_dynamic(p, depth_cfg_.inflate, expiry);
+    for (const auto &p : pending_hits_) {
+      map_->add_dynamic(p, depth_cfg_.inflate, expiry);
+      const fm::GridIndex g = map_->index(p);
+      sensed_[(uint64_t(uint32_t(g.i)) << 32) | uint32_t(g.j)] = {p, expiry};
+    }
     pending_hits_.clear();
+  }
+
+  /** What the depth camera has put in the map and has not yet expired. */
+  void publish_sensed() {
+    const double t = steady_now();
+    geometry_msgs::msg::PoseArray msg;
+    msg.header.stamp = now();
+    msg.header.frame_id = "ned_home";
+    for (auto it = sensed_.begin(); it != sensed_.end();) {
+      if (it->second.expiry <= t) {
+        it = sensed_.erase(it);
+        continue;
+      }
+      geometry_msgs::msg::Pose pose;
+      pose.position.x = it->second.point.x;
+      pose.position.y = it->second.point.y;
+      pose.position.z = it->second.point.z;
+      pose.orientation.w = 1.0;
+      msg.poses.push_back(pose);
+      ++it;
+    }
+    sensed_pub_->publish(msg);
   }
 
   // --------------------------------------------------------------- helpers
@@ -774,7 +812,7 @@ class MissionManager : public rclcpp::Node {
   double max_speed_, max_accel_, takeoff_alt_, follow_dist_, follow_alt_, orbit_speed_;
   double stop_speed_, resume_speed_, stop_time_, target_timeout_, lost_timeout_;
   double search_r0_, search_spacing_, search_max_r_, search_speed_, search_alt_;
-  double yaw_rate_, gimbal_yaw_limit_, lookahead_, replan_period_, canyon_speed_, rooftop_alt_{0};
+  double yaw_rate_, gimbal_yaw_limit_, lookahead_, corner_tol_, replan_period_, canyon_speed_, rooftop_alt_{0};
   fm::Vec3 home_;
 
   std::unique_ptr<fm::OccupancyMap> map_;
@@ -788,6 +826,11 @@ class MissionManager : public rclcpp::Node {
   fm::DepthMapperConfig depth_cfg_;
   unsigned depth_frames_{0};
   std::vector<fm::Vec3> pending_hits_;
+  struct SensedPoint {
+    fm::Vec3 point;
+    double expiry;
+  };
+  std::unordered_map<uint64_t, SensedPoint> sensed_;  // one per grid column
 
   fm::Vec3 veh_{};
   double heading_{0};
@@ -829,8 +872,9 @@ class MissionManager : public rclcpp::Node {
   rclcpp::Publisher<VehicleCommand>::SharedPtr vcmd_pub_;
   rclcpp::Publisher<MissionState>::SharedPtr state_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr sensed_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_srv_, return_srv_;
-  rclcpp::TimerBase::SharedPtr tick_timer_, state_timer_, gimbal_timer_;
+  rclcpp::TimerBase::SharedPtr tick_timer_, state_timer_, gimbal_timer_, sensed_timer_;
 };
 
 int main(int argc, char **argv) {

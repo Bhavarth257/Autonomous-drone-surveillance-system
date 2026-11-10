@@ -10,7 +10,7 @@
     --plane: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --muted: #6b6a65;
     --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,.10);
     --building: #dcdbd4; --building-text: #52514e;
-    --drone: #2a78d6; --target: #eb6834; --person: #1baf7a;
+    --drone: #2a78d6; --target: #eb6834; --person: #1baf7a; --gps: #b0450f; --obstacle: #b52a9d; --sensed: #d03b3b;
     --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
     --space-1: .25rem; --space-2: .5rem; --space-3: .75rem; --space-4: 1rem;
     --radius: 4px;
@@ -21,7 +21,7 @@
       --plane: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #a09f98;
       --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,.10);
       --building: #33332f; --building-text: #c3c2b7;
-      --drone: #3987e5; --target: #d95926; --person: #199e70;
+      --drone: #3987e5; --target: #d95926; --person: #199e70; --gps: #ff9a64; --obstacle: #e276cf; --sensed: #ec6b6b;
     }
   }
   * { box-sizing: border-box; }
@@ -71,7 +71,8 @@
     padding: var(--space-3);
   }
   .panel > h2 { margin-bottom: var(--space-2); }
-  .panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-2); }
+  .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
+  .tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   button.small { min-height: 32px; padding: var(--space-1) var(--space-3); font-weight: 500; }
   button.small[aria-pressed="true"] { background: var(--ink); color: var(--plane); border-color: var(--ink); }
   .column { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
@@ -98,6 +99,8 @@
   .tile .label { font-size: .8125rem; color: var(--ink-2); }
   #source { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--grid); color: var(--ink-2); }
   #source b { color: var(--ink); }
+  #gps-line { margin-top: var(--space-1); color: var(--ink-2); overflow-wrap: anywhere; }
+  #gps-line b { color: var(--ink); }
 
   table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
   th { text-align: left; font-weight: 600; color: var(--ink-2); }
@@ -144,14 +147,22 @@
   <section class="panel" aria-labelledby="map-h">
     <div class="panel-head">
       <h2 id="map-h">Map</h2>
-      <button id="zoom" class="small" aria-pressed="false">Follow view</button>
+      <div class="tools">
+        <button id="obs-add" class="small" title="Adds a random obstacle to the simulation. The drone is not told where it is.">Add obstacle</button>
+        <button id="obs-add5" class="small" title="Adds five random obstacles to the simulation.">Add 5</button>
+        <button id="obs-clear" class="small">Clear obstacles</button>
+        <button id="zoom" class="small" aria-pressed="false">Follow view</button>
+      </div>
     </div>
     <svg id="map-svg" role="img" aria-label="Top-down map of the buildings, the drone, its route and the people the camera can see. North is up."></svg>
     <div class="legend">
       <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 5 5 0 2-5 5Z" fill="var(--drone)"/></svg>Drone</span>
       <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 6 0 0 6-6 0Z" fill="var(--target)"/></svg>Target</span>
       <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="5" fill="var(--person)"/></svg>Other person</span>
+      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="5" fill="none" stroke="var(--gps)" stroke-width="1.5"/><circle r="1.8" fill="var(--gps)"/></svg>Person's GPS</span>
       <span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M0 6H12" stroke="var(--drone)" stroke-width="2" stroke-dasharray="3 2"/></svg>Planned route</span>
+      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4.5" fill="none" stroke="var(--obstacle)" stroke-width="2"/></svg>Added obstacle</span>
+      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><rect x="-4" y="-4" width="8" height="8" fill="var(--sensed)"/></svg>Seen by depth camera</span>
       <span><svg viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" fill="var(--building)"/></svg>Building (height)</span>
     </div>
   </section>
@@ -174,6 +185,7 @@
         <div class="tile"><div class="value"><span id="t-dist">–</span> <span class="unit">m</span></div><div class="label">To target</div></div>
       </div>
       <div id="source"></div>
+      <div id="gps-line"></div>
     </section>
 
     <section class="panel" aria-labelledby="dist-h">
@@ -230,6 +242,9 @@ async function command(path, label) {
 }
 $('go').addEventListener('click', () => command('/api/start', 'Starting'));
 $('ret').addEventListener('click', () => command('/api/return', 'Returning'));
+$('obs-add').addEventListener('click', () => command('/api/obstacles/add?count=1', 'Adding obstacle'));
+$('obs-add5').addEventListener('click', () => command('/api/obstacles/add?count=5', 'Adding obstacles'));
+$('obs-clear').addEventListener('click', () => command('/api/obstacles/clear', 'Clearing obstacles'));
 
 // ------------------------------------------------------------------- map
 const map = { svg: $('map-svg'), layer: null, base: null, bounds: null, zoom: false, view: null, k: 1, labels: null };
@@ -308,6 +323,26 @@ function drawMap(s) {
     const t = el('text', { x, y, 'font-size': size * k, ...attrs }, g);
     t.textContent = content;
   };
+  for (const [n, e] of (fresh(s, 'sensed') ? s.sensed : [])) {
+    el('rect', { x: e - 1, y: -n - 1, width: 2, height: 2, fill: 'var(--sensed)', opacity: 0.75 }, g);
+  }
+  // The obstacle list changes only when one is added, so it never goes stale.
+  for (const o of (s.obstacles || [])) {
+    const attrs = { fill: 'none', stroke: 'var(--obstacle)', 'stroke-width': 1.2 * k };
+    if (o.shape === 'box') {
+      const side = o.radius * Math.SQRT2;
+      el('rect', { x: o.e - side / 2, y: -o.n - side / 2, width: side, height: side, ...attrs }, g);
+    } else {
+      el('circle', { cx: o.e, cy: -o.n, r: o.radius, ...attrs }, g);
+    }
+  }
+  if (fresh(s, 'gps')) {
+    const p = s.gps;
+    includeInMap(p.n, p.e);
+    el('circle', { cx: p.e, cy: -p.n, r: Math.max(p.accuracy, 2 * k), fill: 'var(--gps)', 'fill-opacity': 0.15, stroke: 'var(--gps)', 'stroke-width': 0.8 * k }, g);
+    el('circle', { cx: p.e, cy: -p.n, r: 1.6 * k, fill: 'var(--gps)' }, g);
+    text(p.e, -p.n + 8 * k, "Person's GPS", 4.8, { 'text-anchor': 'middle', fill: 'var(--ink-2)' });
+  }
   for (const p of (s.tracks && fresh(s, 'tracks') ? s.tracks.people : [])) {
     includeInMap(p.n, p.e);
     if (p.target) {
@@ -427,6 +462,16 @@ function drawTelemetry(s) {
   else { b.textContent = 'GPS only'; detail = ' · not confirmed by the camera'; }
   source.append(b, detail);
   if (fresh(s, 'tracks') && s.tracks.status) source.append(' · ' + s.tracks.status);
+
+  const line = $('gps-line');
+  line.replaceChildren();
+  const label = document.createElement('b');
+  label.textContent = "Person's GPS: ";
+  if (fresh(s, 'gps')) {
+    line.append(label, `${s.gps.lat.toFixed(6)}, ${s.gps.lon.toFixed(6)} · ±${s.gps.accuracy.toFixed(0)} m · ${fmt(s.age.gps, 1)} s ago`);
+  } else {
+    line.append(label, 'waiting for a fix…');
+  }
 }
 
 function drawPeople(s) {

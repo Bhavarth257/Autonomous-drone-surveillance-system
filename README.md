@@ -88,7 +88,9 @@ ros2 service call /mission/return std_srvs/srv/Trigger
 ros2 topic echo /mission/state --field state_name
 ```
 
-Or open the dashboard at **http://localhost:8080** for live state, map, camera and Go / Return buttons.
+Or open the dashboard at **http://localhost:8080** for live state, map, camera and Go / Return buttons. It shows the person's GPS position as soon as the simulation is up, before Go.
+
+The **Add obstacle** and **Add 5** buttons drop random obstacles into the running simulation. The drone is not told about them: it has to see them with its depth camera. Add them in flight to put them on its route; before Go there is no route yet, so they land nearly at random. Red squares on the map are what the depth camera has actually seen.
 
 Drive the human in the teleop window: `w`/`s` change speed, hold `a`/`d` to turn, space stops.
 
@@ -97,7 +99,7 @@ More detail: [src/follow_sim/README.md](src/follow_sim/README.md)
 ## Tests
 
 ```bash
-# unit tests: geodesy, GPS noise statistics, teleop keys
+# unit tests: geodesy, GPS noise statistics, teleop keys, obstacle placement
 python3 -m pytest src/follow_sim/test
 
 # unit tests: motion, map, planner, depth mapper
@@ -118,6 +120,9 @@ python3 tools/check_phase3.py   # walls, corners, tower
 python3 tools/check_phase4.py   # right person, look-alike
 python3 tools/check_phase5.py   # running, zigzag, stop-go
 python3 tools/check_phase6.py   # search, occupied pad, battery
+
+# random obstacles added from the dashboard, avoided by depth camera: launch normally
+python3 tools/check_obstacles.py
 
 # failure drill: kills nodes in flight, restart afterwards
 python3 tools/check_failsafe.py

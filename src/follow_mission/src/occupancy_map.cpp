@@ -115,12 +115,18 @@ void OccupancyMap::traverse(const Vec3 &a, const Vec3 &b, Fn &&visit) const {
 bool OccupancyMap::segment_free(const Vec3 &a, const Vec3 &b, double now, bool use_dynamic,
                                 double escape) const {
   // Exact cell traversal, so any sub-segment of a free segment is free too.
-  // Margin / live-obstacle cells entered within `escape` of a are allowed
-  // (same rule as the planner's start escape); buildings never are.
+  // Escape is for getting out of occupied space the segment starts in: only
+  // the unbroken occupied run from `a`, and only up to `escape` metres of it.
+  // Once in a free cell, every occupied cell blocks. Buildings always block.
   bool ok = true;
+  bool escaping = escape > 0.0 && occupied(index(a), now, use_dynamic);
   traverse(a, b, [&](const GridIndex &g, double dist) {
     if (solid(g)) return ok = false;
-    if (occupied(g, now, use_dynamic) && dist > escape) return ok = false;
+    if (!occupied(g, now, use_dynamic)) {
+      escaping = false;
+    } else if (!escaping || dist > escape) {
+      return ok = false;
+    }
     return true;
   });
   return ok;

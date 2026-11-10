@@ -57,9 +57,9 @@ class OccupancyMap {
   /** Inside an actual building (no margin). Never crossable, even when escaping. */
   bool solid(const GridIndex &g) const { return in_bounds(g) && (static_[flat(g)] & kSolid); }
   /** Every cell a->b passes through is free (exact traversal). With `escape` > 0,
-   *  margin / live-obstacle cells entered within `escape` metres of `a` are
-   *  allowed (leaving a margin or a fresh detection the vehicle is already
-   *  in); building cells never are. */
+   *  a segment that starts inside margin / live-obstacle cells may travel up
+   *  to `escape` metres to get out of them; after its first free cell, any
+   *  occupied cell blocks it. Building cells always block. */
   bool segment_free(const Vec3 &a, const Vec3 &b, double now, bool use_dynamic = true,
                     double escape = 0.0) const;
   /** No building (un-inflated) along a->b. Ignores margins, the flight

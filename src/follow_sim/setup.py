@@ -40,6 +40,7 @@ setup(
             'target_gps_sim = follow_sim.target_gps_sim:main',
             'human_teleop = follow_sim.human_teleop:main',
             'pedestrian_driver = follow_sim.pedestrian_driver:main',
+            'obstacle_spawner = follow_sim.obstacle_spawner:main',
         ],
     },
 )

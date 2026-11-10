@@ -7,6 +7,15 @@
 
 namespace follow_mission {
 
+namespace {
+// Time inside occupied cells counts this many times over, so a start inside a
+// margin or a fresh detection leaves by the nearest edge, not the fastest line.
+constexpr float kOccupiedCost = 10.f;
+// Share of the acceleration budget used to slow for a corner. The rest is left
+// for steering, which draws on the same limit.
+constexpr double kCornerBrakeShare = 0.6;
+}  // namespace
+
 TimeAStar::TimeAStar(const OccupancyMap &map, PlannerLimits lim, size_t max_expansions,
                      double escape_radius)
     : map_(map), lim_(lim), max_expansions_(max_expansions), escape_radius_(escape_radius) {
@@ -24,9 +33,12 @@ double TimeAStar::move_time(const Vec3 &a, const Vec3 &b) const {
   return std::max(t_xy, t_z);
 }
 
-bool TimeAStar::blocked(const GridIndex &g, const Vec3 &start, double now) const {
+bool TimeAStar::blocked(const GridIndex &g, const Vec3 &start, double now, bool from_occupied) const {
   if (!map_.occupied(g, now)) return false;
-  // Occupied: crossable only near the start (escaping), never a building, never near the ground.
+  // Occupied: crossable only while still getting out of the occupied space the
+  // start is in, so once in a free cell a path can never go back in. Close to
+  // the start only; never a building, never near the ground.
+  if (!from_occupied) return true;
   const Vec3 c = map_.center(g);
   return map_.solid(g) || (c - start).norm() > escape_radius_ || -c.z < 0.5;
 }
@@ -69,6 +81,7 @@ PlanResult TimeAStar::plan(const Vec3 &start, const Vec3 &goal, double now) {
 
     const GridIndex c = unflat(cur);
     const Vec3 cc = map_.center(c);
+    const bool from_occupied = map_.occupied(c, now);
     for (int dk = -1; dk <= 1; ++dk)
       for (int dj = -1; dj <= 1; ++dj)
         for (int di = -1; di <= 1; ++di) {
@@ -84,13 +97,14 @@ PlanResult TimeAStar::plan(const Vec3 &start, const Vec3 &goal, double now) {
               for (int si = 0; si <= (di != 0) && passable; ++si) {
                 if (!si && !sj && !sk) continue;
                 const GridIndex g{c.i + si * di, c.j + sj * dj, c.k + sk * dk};
-                passable = !blocked(g, start, now);
+                passable = !blocked(g, start, now, from_occupied);
               }
           if (!passable) continue;
           const size_t nf = map_.flat(nb);
           visit(nf);
           if (closed_[nf]) continue;
-          const float g = g_[cur] + float(move_time(cc, nc));
+          const float step = float(move_time(cc, nc));
+          const float g = g_[cur] + (map_.occupied(nb, now) ? kOccupiedCost * step : step);
           if (g < g_[nf]) {
             g_[nf] = g;
             parent_[nf] = cur;
@@ -116,11 +130,17 @@ std::vector<Vec3> TimeAStar::prune(const std::vector<Vec3> &cells, double now) c
   // Greedy line-of-sight: from each anchor jump to the furthest visible cell.
   std::vector<Vec3> out{cells.front()};
   size_t anchor = 0;
+  // From inside occupied space, keep A*'s way out: no short cut across it.
+  if (!map_.is_free(cells.front(), now)) {
+    size_t exit = 1;
+    while (exit + 1 < cells.size() && !map_.is_free(cells[exit], now)) ++exit;
+    out.push_back(cells[exit]);
+    anchor = exit;
+  }
   while (anchor + 1 < cells.size()) {
     size_t next = anchor + 1;
-    const double escape = anchor == 0 ? escape_radius_ : 0.0;
     for (size_t k = cells.size() - 1; k > anchor + 1; --k) {
-      if (map_.segment_free(cells[anchor], cells[k], now, true, escape)) {
+      if (map_.segment_free(cells[anchor], cells[k], now)) {
         next = k;
         break;
       }
@@ -141,8 +161,31 @@ double PathFollower::project(const Vec3 &pos, size_t seg) const {
   return std::clamp((r.x * d.x + r.y * d.y + r.z * d.z) / len2, 0.0, 1.0);
 }
 
+double PathFollower::corner_speed_limit(const Vec3 &pos, double a_brake, double corner_tol) const {
+  // Allowed speed `dist` metres from the corner at vertex k, before or after it.
+  const auto limit_at = [&](size_t k, double dist) {
+    const Vec3 in = path_[k] - path_[k - 1], out = path_[k + 1] - path_[k];
+    const double n = in.norm() * out.norm();
+    if (n < 1e-9) return std::numeric_limits<double>::infinity();
+    const double cos_turn = (in.x * out.x + in.y * out.y + in.z * out.z) / n;
+    if (cos_turn > 1.0 - 1e-6) return std::numeric_limits<double>::infinity();
+    return std::sqrt(2.0 * kCornerBrakeShare * a_brake * (corner_tol / (1.0 - cos_turn) + dist));
+  };
+  const double leg = (path_[seg_ + 1] - path_[seg_]).norm();
+  const double u = project(pos, seg_);
+  // The corner just passed counts too: speeding up too soon leaves the old
+  // sideways motion uncancelled, because both draw on the same acceleration.
+  double limit = seg_ > 0 ? limit_at(seg_, leg * u) : std::numeric_limits<double>::infinity();
+  double dist = leg * (1.0 - u);
+  for (size_t k = seg_ + 1; k + 1 < path_.size(); ++k) {
+    limit = std::min(limit, limit_at(k, dist));
+    dist += (path_[k + 1] - path_[k]).norm();
+  }
+  return limit;
+}
+
 void PathFollower::carrot(const Vec3 &pos, double lookahead, double v_max, double a_brake, Vec3 &goal,
-                          Vec3 &goal_vel) {
+                          Vec3 &goal_vel, double corner_tol) {
   // Move to the next segment once this one is (nearly) done.
   while (seg_ + 2 < path_.size() && project(pos, seg_) > 0.999) ++seg_;
   const double u = project(pos, seg_);
@@ -163,7 +206,8 @@ void PathFollower::carrot(const Vec3 &pos, double lookahead, double v_max, doubl
     ++s;
   }
   goal = p;
-  const double v = std::min(v_max, std::sqrt(2.0 * a_brake * std::max(0.0, remaining(pos))));
+  const double v = std::min({v_max, std::sqrt(2.0 * a_brake * std::max(0.0, remaining(pos))),
+                             corner_speed_limit(pos, a_brake, corner_tol)});
   goal_vel = dir * v;
 }
 

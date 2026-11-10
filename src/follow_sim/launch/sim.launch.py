@@ -148,6 +148,13 @@ def launch_setup(context):
         }],
         output='screen')
 
+    # Dashboard's "add obstacle" buttons. The mission manager is not told about
+    # these: it has to find them with the depth camera.
+    obstacle_spawner = Node(
+        package=PKG, executable='obstacle_spawner', name='obstacle_spawner',
+        parameters=[{'city_map': os.path.join(share, 'config', 'city_map.yaml')}],
+        output='screen')
+
     # perception:=false flies on simulator ground truth (for testing planning).
     use_perception = LaunchConfiguration('perception').perform(context).lower() == 'true'
     venv_python = os.path.expanduser('~/.venvs/follow_perception/bin/python')
@@ -200,7 +207,7 @@ def launch_setup(context):
         name='qgc', condition=IfCondition(LaunchConfiguration('qgc')))
 
     return env + [
-        gz_server, gz_gui, agent, bridge, gps_sim, walker_bridge, walker_driver,
+        gz_server, gz_gui, agent, bridge, gps_sim, walker_bridge, walker_driver, obstacle_spawner,
         # PX4 polls for the world itself; the delay just keeps logs readable.
         TimerAction(period=3.0, actions=[px4]),
         TimerAction(period=6.0, actions=[px4_params]),

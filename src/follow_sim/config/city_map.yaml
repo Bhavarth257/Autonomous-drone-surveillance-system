@@ -21,9 +21,11 @@ drone_spawn: {x: 0.0, y: 0.0, z: 0.1, yaw: 0.0}
 
 target_spawn: {x: 150.0, y: 5.0, yaw: 3.14159}
 
-# 3x3 grid of 24 m blocks, 20 m streets. Columns x = 30 / 74 / 118,
-# rows y = -44 / 0 / 44. Mixed heights so the planner must choose between
-# flying over (low) and around (tall).
+# 30 buildings on a 44 m grid: 24 m blocks, 20 m streets. Columns x = -58 ... 206,
+# rows y = -88 ... 88. Mixed heights so the planner must choose between flying
+# over (low) and around (tall). The ten inner blocks (x 30-118, y -44..44) keep
+# their original places, so the checks in tools/ still apply; x = 162 is left
+# open at rows -44..44 for the people walking around the target spawn.
 buildings:
   - {name: b_sw,     x: 30.0,  y: -44.0, sx: 24.0, sy: 24.0, h: 18.0}
   - {name: b_w,      x: 30.0,  y: 0.0,   sx: 24.0, sy: 24.0, h: 35.0}
@@ -35,6 +37,30 @@ buildings:
   - {name: b_e1,     x: 112.0, y: -6.0,  sx: 12.0, sy: 12.0, h: 20.0}
   - {name: b_e2,     x: 124.0, y: 6.0,   sx: 12.0, sy: 12.0, h: 15.0}
   - {name: b_ne,     x: 118.0, y: 44.0,  sx: 24.0, sy: 24.0, h: 10.0}
+  # West of the pad
+  - {name: w_s,      x: -58.0, y: -44.0, sx: 24.0, sy: 24.0, h: 14.0}
+  - {name: w_c,      x: -58.0, y: 0.0,   sx: 24.0, sy: 24.0, h: 22.0}
+  - {name: w_n,      x: -58.0, y: 44.0,  sx: 24.0, sy: 24.0, h: 9.0}
+  - {name: pw_s,     x: -14.0, y: -44.0, sx: 24.0, sy: 24.0, h: 30.0}
+  - {name: pw_n,     x: -14.0, y: 44.0,  sx: 24.0, sy: 24.0, h: 12.0}
+  # East side, beyond the people
+  - {name: e_s,      x: 206.0, y: -44.0, sx: 24.0, sy: 24.0, h: 16.0}
+  - {name: e_c,      x: 206.0, y: 0.0,   sx: 24.0, sy: 24.0, h: 38.0}
+  - {name: e_n,      x: 206.0, y: 44.0,  sx: 24.0, sy: 24.0, h: 8.0}
+  # South row
+  - {name: s_1,      x: -14.0, y: -88.0, sx: 24.0, sy: 24.0, h: 20.0}
+  - {name: s_2,      x: 30.0,  y: -88.0, sx: 24.0, sy: 24.0, h: 7.0}
+  - {name: s_3,      x: 74.0,  y: -88.0, sx: 24.0, sy: 24.0, h: 33.0}
+  - {name: s_4,      x: 118.0, y: -88.0, sx: 24.0, sy: 24.0, h: 11.0}
+  - {name: s_5,      x: 162.0, y: -88.0, sx: 24.0, sy: 24.0, h: 26.0}
+  - {name: s_6,      x: 206.0, y: -88.0, sx: 24.0, sy: 24.0, h: 13.0}
+  # North row
+  - {name: n_1,      x: -14.0, y: 88.0,  sx: 24.0, sy: 24.0, h: 10.0}
+  - {name: n_2,      x: 30.0,  y: 88.0,  sx: 24.0, sy: 24.0, h: 28.0}
+  - {name: n_3,      x: 74.0,  y: 88.0,  sx: 24.0, sy: 24.0, h: 15.0}
+  - {name: n_4,      x: 118.0, y: 88.0,  sx: 24.0, sy: 24.0, h: 36.0}
+  - {name: n_5,      x: 162.0, y: 88.0,  sx: 24.0, sy: 24.0, h: 9.0}
+  - {name: n_6,      x: 206.0, y: 88.0,  sx: 24.0, sy: 24.0, h: 24.0}
 
 # Obstacles that exist in the world but NOT in the planner's known map:
 # the depth camera has to find them. tower sits in the street the planner

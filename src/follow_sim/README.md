@@ -26,12 +26,13 @@ Run it by hand with `ros2 run follow_sim human_teleop`.
 
 ## What's in the world
 
-- **Map**: [config/city_map.yaml](config/city_map.yaml) is the single source of truth for buildings (3×3 grid, 6–40 m tall), the pad, spawns and pedestrian routes. Regenerate the world after editing: `ros2 run follow_sim gen_world`.
+- **Map**: [config/city_map.yaml](config/city_map.yaml) is the single source of truth for buildings (30 of them on a 44 m grid, 6–40 m tall), the pad, spawns and pedestrian routes. Regenerate the world after editing: `ros2 run follow_sim gen_world`.
 - **Drone** `x500_follow_0` on the pad at the origin. PX4 runs standalone and attaches to it.
   - `tracking_cam`: 1280×720 RGB, 30 Hz, tilted 34° down, fx = fy = 931.2 px.
   - `depth_cam`: 640×480, 15 Hz, level, 0.2–19.1 m.
 - **Target human** (`target_human`): driven by Gazebo VelocityControl from the keyboard. Buildings block it.
 - **Unmapped tower**: an obstacle that exists in the world but is not in the planner's map, so only the depth camera can find it (`unmapped_obstacles` in `city_map.yaml`).
+- **Random obstacles**: added while running, from the dashboard or `ros2 service call /sim/obstacles/add std_srvs/srv/Trigger`. Like the tower, they are unknown to the planner. They vanish when the simulation restarts.
 - **Pedestrians**: 5 scripted, animated actors that the drone must never follow. They don't appear in Gazebo pose topics.
 
 ## Topics
@@ -44,6 +45,9 @@ Run it by hand with `ros2 run follow_sim human_teleop`.
 | `/target_human/odom` | `nav_msgs/Odometry` | Gazebo ENU world |
 | `/follow/tracking_cam/{image,camera_info}` | `sensor_msgs` | |
 | `/follow/depth_cam/{depth_image,camera_info}` | `sensor_msgs` | |
+| `/sim/obstacles` | `std_msgs/String` | latched JSON list of the added obstacles (truth, for display and checks only) |
+
+Services: `/sim/obstacles/add` and `/sim/obstacles/clear` (`std_srvs/Trigger`).
 
 ## Checks
 

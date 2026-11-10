@@ -43,6 +43,8 @@ class Scenario:
         self.range_err, self.locked = [], []
         self.visual = self.wrong = self.id_switches = 0
         self.min_clear = float('inf')
+        self.min_clear_name = None
+        self.min_clear_at = None
 
     def result(self):
         err = [abs(e) for e in self.range_err]
@@ -53,6 +55,8 @@ class Scenario:
             'wrong_person_pct': round(100 * self.wrong / self.visual, 2) if self.visual else None,
             'id_switches': self.id_switches,
             'min_clearance_m': round(self.min_clear, 2) if self.min_clear < 1e9 else None,
+            'min_clearance_obstacle': self.min_clear_name,
+            'min_clearance_at_ned': self.min_clear_at,
         }
 
 
@@ -75,7 +79,10 @@ class Evaluator(Phase4Check):
     def on_pos(self, m):
         super().on_pos(m)
         if self.scenario is not None and -m.z > 1.0:
-            self.scenario.min_clear = min(self.scenario.min_clear, clearance(self.veh, self.boxes, self.cyl)[0])
+            c, name = clearance(self.veh, self.boxes, self.cyl)
+            if c < self.scenario.min_clear:
+                self.scenario.min_clear, self.scenario.min_clear_name = c, name
+                self.scenario.min_clear_at = [round(float(v), 1) for v in self.veh]
 
     def on_est(self, m):
         super().on_est(m)
@@ -246,6 +253,11 @@ def write_report(runs, failures):
     lines += ['', '| Other measures | Value |', '|---|---|']
     for scen, key, title in EXTRAS:
         lines.append(f'| {title} | {spread([r[scen].get(key) for r in runs])} |')
+    closest = min(((r[name]['min_clearance_m'], r[name]['min_clearance_obstacle'], name, i + 1)
+                   for i, r in enumerate(runs) for name in names if r[name].get('min_clearance_m') is not None),
+                  default=None)
+    if closest:
+        lines.append(f'| Closest pass in any run (m) | {closest[0]:g} to `{closest[1]}`, {closest[2]}, run {closest[3]} |')
     moved = [v for r in runs for v in r['relock_after_move_s']]
     lines.append(f"| Re-lock after the person is moved 30+ m (s), {sum(v is None for v in moved)} of "
                  f"{len(moved)} timed out at 70 s | {spread(moved)} |")

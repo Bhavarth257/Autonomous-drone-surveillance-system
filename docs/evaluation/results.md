@@ -4,21 +4,22 @@
 
 | Scenario | Distance error, mean (m) | Distance error, worst (m) | Camera locked (%) | Wrong person (%) | ID switches | Min clearance (m) |
 |---|---|---|---|---|---|---|
-| transit | – | – | – | 0.00 (0–0) | 0.00 (0–0) | 5.19 (5.02–5.49) |
-| straight walk | 0.96 (0.69–1.17) | 3.07 (2.07–4.57) | 81.00 (43–100) | 0.00 (0–0) | 0.00 (0–0) | 15.53 (12.66–17.89) |
-| stop and go | 0.80 (0.59–1.14) | 2.48 (2.21–2.9) | 100.00 (100–100) | 0.00 (0–0) | 0.00 (0–0) | 19.79 (13.67–23.75) |
-| round a corner | 0.31 (0.26–0.36) | 2.21 (1.54–2.89) | 63.93 (8.5–100) | 0.00 (0–0) | 0.00 (0–0) | 7.67 (3.05–15.04) |
-| look-alike crossing | 0.71 (0.41–1) | 2.01 (1.2–2.44) | 100.00 (100–100) | 0.00 (0–0) | 0.00 (0–0) | 36.97 (35.13–40.23) |
-| vanishes and returns | 0.67 | 0.67 | – | 0.00 (0–0) | 0.00 (0–0) | 33.37 (28.73–39.52) |
-| return home | – | – | – | 0.00 (0–0) | 0.00 (0–0) | 3.46 (1.28–4.61) |
+| transit | – | – | – | 0.00 (0–0) | 0.00 (0–0) | 4.88 (4.86–4.89) |
+| straight walk | 0.86 (0.79–0.97) | 2.73 (2.21–2.99) | 91.40 (74.2–100) | 0.00 (0–0) | 0.00 (0–0) | 14.54 (14.28–15) |
+| stop and go | 0.61 (0.57–0.65) | 2.57 (2.33–2.77) | 100.00 (100–100) | 0.00 (0–0) | 0.00 (0–0) | 21.65 (19.26–23.04) |
+| round a corner | 0.39 (0.38–0.39) | 2.90 (2.89–2.9) | 68.80 (6.4–100) | 0.00 (0–0) | 0.00 (0–0) | 7.90 (3.34–15.48) |
+| look-alike crossing | 0.57 (0.18–0.89) | 1.41 (0.29–2.16) | 100.00 (100–100) | 0.00 (0–0) | 0.00 (0–0) | 25.17 (21.98–29.21) |
+| vanishes and returns | – | – | – | 0.00 (0–0) | 0.00 (0–0) | 23.53 (21.47–27) |
+| return home | – | – | – | 0.00 (0–0) | 0.00 (0–0) | 4.36 (4.11–4.66) |
 
 | Other measures | Value |
 |---|---|
-| Flight time vs planned optimum (ratio) | 1.14 (1.12–1.19) |
-| Time from take-off complete to camera lock (s) | 31.70 (29.1–34.4) |
-| Time to re-find a target that reappears (s) | 7.25 (7.1–7.4) |
-| Landing error from pad centre (m) | 0.10 (0.03–0.18) |
-| Re-lock after the person is moved 30+ m (s), 1 of 6 timed out at 70 s | 26.38 (15.5–40.8) |
+| Flight time vs planned optimum (ratio) | 1.14 (1.03–1.26) |
+| Time from take-off complete to camera lock (s) | 31.63 (29.9–34.9) |
+| Time to re-find a target that reappears (s) | 6.97 (6.8–7.1) |
+| Landing error from pad centre (m) | 0.10 (0.09–0.11) |
+| Closest pass in any run (m) | 3.34 to `b_e2`, round a corner, run 1 |
+| Re-lock after the person is moved 30+ m (s), 1 of 6 timed out at 70 s | 25.68 (17.5–37.1) |
 
 ## How to read this
 
@@ -26,8 +27,12 @@
 - Between scenarios the script moves the person 30+ m, which a real person cannot do. That setup is not scored; "re-lock" times measure only how long the drone takes to get a lock back afterwards.
 - "Wrong person" is the share of camera-locked samples more than 3 m from the real target.
 - Min clearance is measured to the true building walls, not the padded map.
+- These runs use the 30-building world. No random obstacles are added here: `tools/check_obstacles.py` covers those.
 
 ## Open issues from these runs
 
-- One run lost the camera lock for about half of the straight walk (43 % locked), and one re-lock after a move timed out at 70 s. Both unexplained: lock changes are now logged with their reason, to diagnose them when they recur.
-- Return home came within 1.28 m of an obstacle in one run, below the 1.5 m target (mean 3.46 m).
+- Camera lock is still unreliable after some moves: one run kept the lock for only 6.4 % of the walk round a corner, another for 74 % of the straight walk, and one re-lock after a move timed out at 70 s. All unexplained; lock changes are logged with their reason, to diagnose them when they recur.
+
+## Fixed since the previous results
+
+- The 1.28 m pass on a return flight (below the 1.5 m target) was building `b_c`, at its north-east corner. The drone did not slow for sharp turns, so it overshot toward the wall, and the planner's "escape" allowance then let it keep flying inside the safety margin. Both are fixed. The closest pass in these runs is 3.34 m.

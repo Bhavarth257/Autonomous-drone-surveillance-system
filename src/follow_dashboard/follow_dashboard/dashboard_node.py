@@ -14,24 +14,29 @@ is no login.
   GET  /camera.mjpg   camera feed (only encoded while someone is watching)
   POST /api/start     /mission/start
   POST /api/return    /mission/return
+  POST /api/obstacles/add?count=N   add random obstacles (simulation only)
+  POST /api/obstacles/clear         remove them
 """
 import json
+import math
 import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
 import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import PoseArray
 from nav_msgs.msg import Path
 from px4_msgs.msg import BatteryStatus, VehicleLocalPosition, VehicleStatus
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, NavSatFix
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from follow_msgs.msg import MissionState, TrackArray
@@ -42,6 +47,9 @@ JPEG_QUALITY = 70
 SERVICE_TIMEOUT_S = 5.0
 PX4_ARMED = VehicleStatus.ARMING_STATE_ARMED
 LOCAL_HOSTS = ('localhost', '127.0.0.1', '[::1]')
+MAX_OBSTACLES_PER_CLICK = 10
+WGS84_A = 6378137.0
+WGS84_E2 = 6.69437999014e-3
 
 
 def load_map(path):
@@ -53,7 +61,26 @@ def load_map(path):
                   'n0': b['y'] - py - b['sy'] / 2, 'n1': b['y'] - py + b['sy'] / 2,
                   'e0': b['x'] - px - b['sx'] / 2, 'e1': b['x'] - px + b['sx'] / 2,
                   'h': b['h']} for b in m['buildings']]
-    return {'buildings': buildings, 'pad': {'n': 0.0, 'e': 0.0, 'size': m['pad']['size']}}
+    return {'buildings': buildings, 'pad': {'n': 0.0, 'e': 0.0, 'size': m['pad']['size']},
+            'origin': {'lat': m['origin']['lat_deg'], 'lon': m['origin']['lon_deg'], 'x': px, 'y': py}}
+
+
+def gps_to_ned(lat, lon, origin):
+    """Flat-earth (north, east) from the pad, in metres; the world is under 1 km."""
+    lat0 = math.radians(origin['lat'])
+    w = math.sqrt(1.0 - WGS84_E2 * math.sin(lat0) ** 2)
+    north = math.radians(lat - origin['lat']) * WGS84_A * (1.0 - WGS84_E2) / w ** 3
+    east = math.radians(lon - origin['lon']) * WGS84_A / w * math.cos(lat0)
+    return north - origin['y'], east - origin['x']
+
+
+def obstacle_count(query):
+    """How many obstacles a request asks for: 1 unless told otherwise, and capped."""
+    try:
+        n = int(parse_qs(query).get('count', ['1'])[0])
+    except ValueError:
+        return 1
+    return min(max(n, 1), MAX_OBSTACLES_PER_CLICK)
 
 
 def is_same_origin(origin, host_header):
@@ -95,9 +122,14 @@ class DashboardNode(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Path, '/mission/path', self.on_path, latched)
         self.create_subscription(Image, image_topic, self.on_image, qos)
+        self.create_subscription(NavSatFix, '/target/gps', self.on_gps, 10)
+        self.create_subscription(String, '/sim/obstacles', self.on_obstacles, latched)
+        self.create_subscription(PoseArray, '/mission/sensed_obstacles', self.on_sensed, 10)
 
         self.start_cli = self.create_client(Trigger, '/mission/start')
         self.return_cli = self.create_client(Trigger, '/mission/return')
+        self.add_obstacle_cli = self.create_client(Trigger, '/sim/obstacles/add')
+        self.clear_obstacles_cli = self.create_client(Trigger, '/sim/obstacles/clear')
 
     def _update(self, key, value):
         with self.lock:
@@ -138,6 +170,17 @@ class DashboardNode(Node):
                         'gps_score': float(t.gps_score), 'target': bool(t.is_target)} for t in m.tracks],
         })
 
+    def on_gps(self, m):
+        n, e = gps_to_ned(m.latitude, m.longitude, self.map['origin'])
+        self._update('gps', {'lat': m.latitude, 'lon': m.longitude, 'n': n, 'e': e,
+                             'accuracy': math.sqrt(max(m.position_covariance[0], 0.0))})
+
+    def on_obstacles(self, m):
+        self._update('obstacles', json.loads(m.data))
+
+    def on_sensed(self, m):
+        self._update('sensed', [[p.position.x, p.position.y] for p in m.poses])
+
     def on_path(self, m):
         self._update('path', [[p.pose.position.x, p.pose.position.y] for p in m.poses])
 
@@ -176,6 +219,19 @@ class DashboardNode(Node):
             return False, 'Mission controller did not respond'
         result = future.result()
         return result.success, result.message
+
+    def add_obstacles(self, count):
+        if not self.add_obstacle_cli.wait_for_service(timeout_sec=1.0):
+            return False, 'Obstacles can only be added in simulation'
+        added, message = 0, ''
+        for _ in range(count):
+            ok, message = self.call(self.add_obstacle_cli)
+            if not ok:
+                break
+            added += 1
+        if added == count:
+            return True, message if count == 1 else f'Added {added} obstacles'
+        return False, f'Added {added} of {count}: {message}'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -217,11 +273,16 @@ class Handler(BaseHTTPRequestHandler):
         if not is_same_origin(self.headers.get('Origin'), self.headers.get('Host', '')):
             self._json(403, {'ok': False, 'message': 'Requests from other sites are not allowed'})
             return
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == '/api/start':
             ok, msg = self.node.call(self.node.start_cli)
         elif path == '/api/return':
             ok, msg = self.node.call(self.node.return_cli)
+        elif path == '/api/obstacles/add':
+            ok, msg = self.node.add_obstacles(obstacle_count(url.query))
+        elif path == '/api/obstacles/clear':
+            ok, msg = self.node.call(self.node.clear_obstacles_cli)
         else:
             self._json(404, {'ok': False, 'message': 'not found'})
             return

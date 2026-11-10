@@ -15,6 +15,7 @@
   <depend>std_srvs</depend>
   <depend>sensor_msgs</depend>
   <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
   <depend>yaml_cpp_vendor</depend>
   <exec_depend>control_node</exec_depend>
 

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "follow_mission/depth_mapper.hpp"
@@ -109,6 +110,93 @@ TEST(Planner, EscapesMarginButNeverCrossesBuilding) {
     EXPECT_TRUE(map.segment_free(r.path[i], r.path[i + 1], 0, true, i == 0 ? 4.0 : 0.0));
 }
 
+TEST(OccupancyMap, EscapeOnlyAppliesWhenStartingInsideOccupiedSpace) {
+  OccupancyMap map = make_map();
+  map.add_building({10, 20, 10, 20, 15}, 4.0, 3.0);  // margin reaches e = 24
+  // Starting in free space just outside the margin: the margin ahead is not
+  // something to escape from, however close it is.
+  EXPECT_TRUE(map.is_free({15, 27, -5}, 0));
+  EXPECT_FALSE(map.segment_free({15, 27, -5}, {15, 22.5, -5}, 0, true, 4.0));
+  // Leaving one margin and crossing free space into another is refused too.
+  map.add_building({40, 50, 10, 20, 15}, 4.0, 3.0);
+  EXPECT_FALSE(map.is_free({15, 23, -5}, 0));
+  EXPECT_FALSE(map.segment_free({15, 23, -5}, {45, 23, -5}, 0, true, 40.0));
+}
+
+TEST(Planner, FreeStartMayNotCutMarginCorner) {
+  // Cutting this margin corner is faster and lies within the old 4 m "escape"
+  // radius of the start, but the drone is in free space with nothing to escape.
+  OccupancyMap map = make_map();
+  map.add_building({10, 20, 10, 20, 15}, 4.0, 3.0);  // margin corner at n = 24, e = 24
+  const Vec3 start{22, 26, -5}, goal{30, 14, -5};
+  ASSERT_TRUE(map.is_free(start, 0));
+  TimeAStar planner(map, {});
+  const auto r = planner.plan(start, goal, 0.0);
+  ASSERT_TRUE(r.ok);
+  EXPECT_TRUE(path_free(map, r.path));
+}
+
+TEST(Planner, LeavesFreshDetectionByNearestEdge) {
+  // A newly seen obstacle can put its safety zone around the drone. The way
+  // out is back through the nearest edge, not past the obstacle.
+  OccupancyMap map = make_map();
+  map.add_dynamic({21, 0, -5}, 2.0, /*expiry=*/1e9);  // n 18..24, e -2..4
+  const Vec3 start{21, 3, -5}, goal{21, -40, -5};
+  ASSERT_FALSE(map.is_free(start, 0));
+  TimeAStar planner(map, {});
+  const auto r = planner.plan(start, goal, 0.0);
+  ASSERT_TRUE(r.ok);
+  ASSERT_GE(r.path.size(), 2u);
+  EXPECT_GE(r.path[1].y, 4.0);  // out to the east, away from the obstacle
+  for (size_t i = 1; i + 1 < r.path.size(); ++i) EXPECT_TRUE(map.segment_free(r.path[i], r.path[i + 1], 0));
+}
+
+namespace {
+/** Fly `path` with the same carrot + reference loop as navigate(); furthest north reached. */
+double max_north(const std::vector<Vec3> &path, double v_cap) {
+  PathFollower f;
+  f.set(path);
+  Reference ref(v_cap, 2.5, 0.8, 6.0);
+  ref.reset(path.front());
+  double north = path.front().x;
+  for (int i = 0; i < 6000 && f.remaining(ref.pos()) > 0.5; ++i) {
+    Vec3 goal, vel;
+    f.carrot(ref.pos(), 4.0, v_cap, 2.5, goal, vel);
+    ref.set_v_max(std::min(v_cap, std::max(vel.norm(), 1.5)));
+    ref.step(goal, vel, ref.pos(), 0.05);
+    north = std::max(north, ref.pos().x);
+  }
+  return north;
+}
+}  // namespace
+
+TEST(PathFollower, DoesNotOvershootASharpTurn) {
+  // The 0.59 m pass at b_e2: 6 m/s into a right-angle turn with a wall ahead.
+  // Waypoints sit about 5 m from walls, so overshoot has to stay small.
+  const std::vector<Vec3> path{{0, 0, -5}, {50, 0, -5}, {50, 40, -5}};
+  EXPECT_LT(max_north(path, 6.0), 51.0);
+}
+
+TEST(PathFollower, KeepsFullSpeedThroughAGentleBend) {
+  PathFollower f;
+  f.set({{0, 0, -5}, {50, 0, -5}, {100, 1, -5}});
+  Vec3 goal, vel;
+  f.carrot({45, 0, -5}, 4.0, 6.0, 2.5, goal, vel);
+  EXPECT_NEAR(vel.norm(), 6.0, 1e-6);
+}
+
+TEST(PathFollower, SlowsMoreForSharperTurns) {
+  const auto speed_before = [](double turn_rad) {
+    PathFollower f;
+    f.set({{0, 0, -5}, {50, 0, -5}, {50 + 50 * std::cos(turn_rad), 50 * std::sin(turn_rad), -5}});
+    Vec3 goal, vel;
+    f.carrot({49, 0, -5}, 4.0, 6.0, 2.5, goal, vel);
+    return vel.norm();
+  };
+  EXPECT_LT(speed_before(M_PI / 2), speed_before(M_PI / 4));
+  EXPECT_LT(speed_before(M_PI / 2), 3.5);
+}
+
 TEST(Standoff, SwingsAwayFromWall) {
   OccupancyMap map = make_map();
   map.add_building({-30, 30, 10, 30, 15}, 3.0, 3.0);  // wall face at e = 10 (7 m margin edge)
@@ -192,7 +280,7 @@ TEST(PathFollower, CarrotLeadsAndBrakesAtEnd) {
 
 TEST(CityMap, PadToTargetOnRealMap) {
   const CityMap city = load_city_map(CITY_MAP_PATH);
-  ASSERT_EQ(city.buildings.size(), 10u);
+  ASSERT_EQ(city.buildings.size(), 30u);
   OccupancyMap map = build_occupancy(city, {});
   TimeAStar planner(map, {});
   // Pad (5 m up) -> 6 m west of the target spawn (ENU 150, 5 -> NED n 5, e 150)

@@ -33,16 +33,18 @@ class TimeAStar {
   TimeAStar(const OccupancyMap &map, PlannerLimits lim, size_t max_expansions = 4'000'000,
             double escape_radius = 4.0);
 
-  /** Plan start -> goal. Occupied cells within `escape_radius` of the start
-   *  may be crossed (to leave a margin or a fresh detection the vehicle is
-   *  in); the goal must be free. Both must be inside the grid. */
+  /** Plan start -> goal. If the start is itself in occupied space (a margin or
+   *  a fresh detection), the path may cross occupied cells within
+   *  `escape_radius` of it to get out, and takes the nearest way out. After its
+   *  first free cell it never enters occupied cells again. The goal must be
+   *  free. Both must be inside the grid. */
   PlanResult plan(const Vec3 &start, const Vec3 &goal, double now);
 
   /** Flight time of a straight move under the limits. */
   double move_time(const Vec3 &a, const Vec3 &b) const;
 
  private:
-  bool blocked(const GridIndex &g, const Vec3 &start, double now) const;
+  bool blocked(const GridIndex &g, const Vec3 &start, double now, bool from_occupied) const;
   std::vector<Vec3> prune(const std::vector<Vec3> &cells, double now) const;
 
   const OccupancyMap &map_;
@@ -69,10 +71,11 @@ class PathFollower {
   /**
    * Advance along the path from `pos` and return the carrot `lookahead` m
    * ahead, with a feed-forward velocity along the path that tapers to stop
-   * at the end (v = min(v_max, sqrt(2 a d_remaining))).
+   * at the end (v = min(v_max, sqrt(2 a d_remaining))) and slows for each
+   * corner ahead, so that overshoot past it stays near `corner_tol` metres.
    */
   void carrot(const Vec3 &pos, double lookahead, double v_max, double a_brake, Vec3 &goal,
-              Vec3 &goal_vel);
+              Vec3 &goal_vel, double corner_tol = 1.0);
 
   /** Path length from the projection of `pos` to the end. */
   double remaining(const Vec3 &pos) const;
@@ -84,6 +87,7 @@ class PathFollower {
 
  private:
   double project(const Vec3 &pos, size_t seg) const;  // 0..1 along segment
+  double corner_speed_limit(const Vec3 &pos, double a_brake, double corner_tol) const;
   std::vector<Vec3> path_;
   size_t seg_{0};
 };
