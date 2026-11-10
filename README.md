@@ -56,19 +56,19 @@ Options go on the end of the launch command, written as `name:=value`. These are
 
 ```text
 Windows
-  gui:=true                    Gazebo window
-  teleop:=true                 terminal for driving the person
-  camera:=true                 live camera view
-  qgc:=false                   QGroundControl
+  gui:=true                  Gazebo window
+  teleop:=true               terminal for driving the person
+  camera:=true               live camera view
+  qgc:=false                 QGroundControl
 
 System
-  perception:=true             false flies on simulator ground truth, to test planning alone
-  mission:=true                mission manager
-  dashboard:=true              web dashboard
-  dashboard_port:=8080         dashboard port
+  perception:=true           false flies on simulator ground truth, to test planning alone
+  mission:=true              mission manager
+  dashboard:=true            web dashboard
+  dashboard_port:=8080       dashboard port
 
 Paths
-  px4_dir:=~/PX4-Autopilot     where PX4 is installed
+  px4_dir:=~/PX4-Autopilot   where PX4 is installed
 ```
 
 Common combinations:
@@ -88,13 +88,14 @@ ros2 launch follow_sim sim.launch.py gui:=false teleop:=false camera:=false
 
 Open **http://localhost:8080**. If **Go** answers "no target position", perception is still loading, so try again in a few seconds.
 
-| Dashboard control | What it does |
-|---|---|
-| **Go** | Take off and go to the person |
-| **Return home** | Fly back and land |
-| **Add obstacle**, **Add 5** | Drop random obstacles into the simulation. The drone is not told where they are |
-| **Clear obstacles** | Remove them. The drone forgets what it saw within 30 s |
-| **Follow view** | Zoom the map onto the drone |
+```text
+Go                take off and go to the person
+Return home       fly back and land
+Add obstacle      drop one random obstacle into the simulation, without telling the drone
+Add 5             the same, five at once
+Clear obstacles   remove them; the drone forgets what it saw within 30 s
+Follow view       zoom the map onto the drone
+```
 
 Add obstacles after Go to put them on the drone's route. Before Go there is no route yet, so they land almost at random.
 
@@ -110,12 +111,12 @@ ros2 topic echo /mission/state --field state_name
 
 Drive the person in the teleop window:
 
-| Key | Action |
-|---|---|
-| `w` / `s` | Walk faster / slower |
-| `a` / `d` | Turn while held |
-| `q` / `e` | Side-step while held |
-| `space` / `x` | Stop |
+```text
+w / s       walk faster / slower
+a / d       turn while held
+q / e       side-step while held
+space / x   stop
+```
 
 ## Architecture
 
@@ -182,35 +183,58 @@ Choose **Nodes/Topics (all)** in the drop-down. Untick **Dead sinks** and **Leaf
 
 ### Nodes
 
-| Node | Package | Language | Job |
-|---|---|---|---|
-| `mission_manager` | `follow_mission` | C++ | State machine, path planning, depth obstacle map, gimbal aim, 20 Hz setpoints |
-| `perception_node` | `follow_perception` | Python | Finds people and decides which one is the target |
-| `flight_control_node` | `control_node` | C++ | Forwards setpoints to PX4 and keeps the offboard heartbeat alive |
-| `command_node` | `control_node` | C++ | Arm, offboard mode, land |
-| `dashboard_node` | `follow_dashboard` | Python | Web page, using the standard library only |
-| `target_gps_sim` | `follow_sim` | Python | Simulated phone GPS with realistic error |
-| `obstacle_spawner` | `follow_sim` | Python | Adds and removes random obstacles (simulation only) |
-| `human_teleop` | `follow_sim` | Python | Keyboard control of the person |
-| `pedestrian_driver` | `follow_sim` | Python | Walks the distractor people |
-| `gz_bridge`, `gz_walker_bridge` | `ros_gz_bridge` | C++ | Gazebo to ROS topics |
+```text
+follow_mission (C++)
+  mission_manager       state machine, path planning, depth map, gimbal aim, 20 Hz setpoints
+
+follow_perception (Python)
+  perception_node       finds people and decides which one is the target
+
+control_node (C++)
+  flight_control_node   forwards setpoints to PX4, keeps the offboard heartbeat alive
+  command_node          arm, offboard mode, land
+
+follow_dashboard (Python)
+  dashboard_node        web page, using the standard library only
+
+follow_sim (Python)
+  target_gps_sim        simulated phone GPS with realistic error
+  obstacle_spawner      adds and removes random obstacles (simulation only)
+  human_teleop          keyboard control of the person
+  pedestrian_driver     walks the distractor people
+
+ros_gz_bridge (C++)
+  gz_bridge             Gazebo to ROS topics: cameras and the person
+  gz_walker_bridge      Gazebo to ROS topics: the distractor people
+```
 
 ### Main topics and services
 
-| Name | Type | Meaning |
-|---|---|---|
-| `/target/gps` | `sensor_msgs/NavSatFix` | The person's shared location, 1 Hz |
-| `/target/estimate` | `follow_msgs/TargetState` | Best target position, 20 Hz: GPS until the camera locks on, then the camera |
-| `/perception/tracks` | `follow_msgs/TrackArray` | Everyone the camera can see |
-| `/mission/state` | `follow_msgs/MissionState` | Current stage, target and setpoint, 10 Hz |
-| `/mission/path` | `nav_msgs/Path` | Current planned route |
-| `/mission/sensed_obstacles` | `geometry_msgs/PoseArray` | What the depth camera has added to the map, 2 Hz |
-| `/control/trajectory` | `px4_msgs/TrajectorySetpoint` | Position, velocity and yaw setpoints, 20 Hz |
-| `/follow/depth_cam/depth_image` | `sensor_msgs/Image` | Depth, 640×480, 15 Hz |
-| `/follow/tracking_cam/image` | `sensor_msgs/Image` | Gimbal camera, 1280×720, 30 Hz |
-| `/sim/obstacles` | `std_msgs/String` | Added obstacles, as JSON. For display and checks only |
-| `/mission/start`, `/mission/return` | `std_srvs/Trigger` | Start and end a mission |
-| `/sim/obstacles/add`, `/sim/obstacles/clear` | `std_srvs/Trigger` | Add one obstacle, remove all |
+```text
+Finding the person
+  /target/gps                     NavSatFix, 1 Hz: the person's shared location
+  /target/estimate                TargetState, 20 Hz: GPS until the camera locks on, then the camera
+  /perception/tracks              TrackArray: everyone the camera can see
+
+Mission and control
+  /mission/state                  MissionState, 10 Hz: current stage, target and setpoint
+  /mission/path                   Path: current planned route
+  /mission/sensed_obstacles       PoseArray, 2 Hz: what the depth camera has added to the map
+  /control/trajectory             TrajectorySetpoint, 20 Hz: position, velocity and yaw
+
+Cameras
+  /follow/depth_cam/depth_image   Image, 640x480, 15 Hz: depth
+  /follow/tracking_cam/image      Image, 1280x720, 30 Hz: gimbal camera
+
+Simulation only
+  /sim/obstacles                  String: added obstacles as JSON, for display and checks only
+
+Services
+  /mission/start                  start a mission (Trigger)
+  /mission/return                 come home and land (Trigger)
+  /sim/obstacles/add              add one random obstacle (Trigger)
+  /sim/obstacles/clear            remove all of them (Trigger)
+```
 
 ## Mission state machine
 
@@ -266,13 +290,13 @@ Each depth frame is projected into the map (`depth_mapper`). Anything that is no
 
 ### Safety behaviours
 
-| Situation | Response |
-|---|---|
-| Mission manager stalls for 500 ms | `flight_control_node` holds a hover |
-| Offboard link lost | PX4 flies home by itself at the tallest building + 6 m |
-| Battery at 30 % | Returns home, and refuses to start at or below that |
-| Someone on the pad | Stops 8 m short, looks, and holds until the pad is clear for 2 s |
-| No clear standoff point | Picks another bearing, keeping a clear camera view of the person |
+```text
+Mission manager stalls for 500 ms   flight_control_node holds a hover
+Offboard link lost                  PX4 flies home by itself at the tallest building + 6 m
+Battery at 30 %                     returns home, and refuses to start at or below that
+Someone on the pad                  stops 8 m short, looks, holds until clear for 2 s
+No clear standoff point             picks another bearing with a clear camera view of the person
+```
 
 ### Coordinate frames
 
@@ -338,29 +362,34 @@ colcon test --packages-select follow_mission
 
 Live checks need the simulation running. **Close `human_teleop` first**, or launch with `teleop:=false`.
 
-| Command | Launch with | Checks |
-|---|---|---|
-| `tools/check_phase1.py` | defaults | Hover, camera, driving the person, GPS error |
-| `tools/check_phase2.py` | `perception:=false` | Follow, orbit, lost, return |
-| `tools/check_phase3.py` | `perception:=false` | Walls, corners, the tower |
-| `tools/check_phase4.py` | defaults | Right person, look-alike |
-| `tools/check_phase5.py` | defaults | Running, zigzag, stop-go |
-| `tools/check_phase6.py` | defaults | Search, occupied pad, battery |
-| `tools/check_obstacles.py` | defaults | Random obstacles added in flight |
-| `tools/check_failsafe.py` | defaults | Kills nodes in flight. Restart afterwards |
-| `tools/evaluate.py --runs 3` | `teleop:=false` | Scored evaluation, rewrites `docs/evaluation/results.md` |
+```text
+Launch with the defaults
+  tools/check_phase1.py        hover, camera, driving the person, GPS error
+  tools/check_phase4.py        right person, look-alike
+  tools/check_phase5.py        running, zigzag, stop-go
+  tools/check_phase6.py        search, occupied pad, battery
+  tools/check_obstacles.py     random obstacles added in flight
+  tools/check_failsafe.py      kills nodes in flight; restart afterwards
+
+Launch with perception:=false
+  tools/check_phase2.py        follow, orbit, lost, return
+  tools/check_phase3.py        walls, corners, the tower
+
+Launch with teleop:=false
+  tools/evaluate.py --runs 3   scored evaluation; rewrites docs/evaluation/results.md
+```
 
 Latest scored evaluation, from 3 complete missions judged on simulator ground truth ([full results](docs/evaluation/results.md)):
 
-| Measure | Result |
-|---|---|
-| Wrong person followed | 0 % |
-| Closest pass to any obstacle | 3.34 m (target at least 1.5 m) |
-| Flight time vs planned optimum | 1.14× |
-| Follow distance error, mean per scenario | 0.39 to 0.86 m |
-| Take-off complete to camera lock | 31.6 s |
-| Re-finding a person who reappears | 7.0 s |
-| Landing error from pad centre | 0.10 m |
+```text
+Wrong person followed                      0 %
+Closest pass to any obstacle               3.34 m (target: at least 1.5 m)
+Flight time vs planned optimum             1.14x
+Follow distance error, mean per scenario   0.39 to 0.86 m
+Take-off complete to camera lock           31.6 s
+Re-finding a person who reappears          7.0 s
+Landing error from pad centre              0.10 m
+```
 
 ## Known limits
 
