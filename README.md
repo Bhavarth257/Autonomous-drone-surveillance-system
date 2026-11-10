@@ -50,7 +50,7 @@ source install/setup.bash
 ros2 launch follow_sim sim.launch.py
 ```
 
-This starts Gazebo, PX4, perception, the mission manager, the dashboard, and windows for the keyboard and the camera.
+This starts Gazebo, PX4, perception, the mission manager, the dashboard, and windows for the keyboard, the camera and the depth view (a depth image and a 3D point cloud, in RViz).
 
 Options go on the end of the launch command, written as `name:=value`. These are the defaults:
 
@@ -59,6 +59,7 @@ Windows
   gui:=true                  Gazebo window
   teleop:=true               terminal for driving the person
   camera:=true               live camera view
+  rviz:=true                 live depth image and 3D point cloud in RViz
   qgc:=false                 QGroundControl
 
 System
@@ -81,7 +82,7 @@ ros2 launch follow_sim sim.launch.py teleop:=false
 ros2 launch follow_sim sim.launch.py teleop:=false perception:=false
 
 # No windows at all
-ros2 launch follow_sim sim.launch.py gui:=false teleop:=false camera:=false
+ros2 launch follow_sim sim.launch.py gui:=false teleop:=false camera:=false rviz:=false
 ```
 
 ### Fly a mission
@@ -170,7 +171,7 @@ This is the real graph, captured from the running system with the default launch
 
 [![ROS graph of nodes and topics](docs/images/ros_graph.svg)](docs/images/ros_graph.svg)
 
-Blue is simulation, orange is mission and flight control, green is perception, and purple is the dashboard. PX4 has no ROS node of its own: its topics arrive through MicroXRCEAgent. Topics with nobody on the other end are hidden, as are the camera viewer and control inputs this mission does not use.
+Blue is simulation, orange is mission and flight control, green is perception, and purple is the dashboard. PX4 has no ROS node of its own: its topics arrive through MicroXRCEAgent. Topics with nobody on the other end are hidden, as are the camera and depth viewers and control inputs this mission does not use.
 
 To see it live, with the simulation running:
 
@@ -202,6 +203,7 @@ follow_sim (Python)
   obstacle_spawner      adds and removes random obstacles (simulation only)
   human_teleop          keyboard control of the person
   pedestrian_driver     walks the distractor people
+  depth_cloud           3D point cloud of the depth camera, for RViz only
 
 ros_gz_bridge (C++)
   gz_bridge             Gazebo to ROS topics: cameras and the person
@@ -279,6 +281,8 @@ Return home, or a battery at 30 %, moves any flying stage to `RETURN`. If PX4 le
 ### Depth-camera obstacle avoidance
 
 Each depth frame is projected into the map (`depth_mapper`). Anything that is not a known building and is above 2.2 m, clear of people's heads, is marked occupied with a 4 m margin. Marks last 30 s and are refreshed while the obstacle stays in view. The camera sees 18 m ahead, and the drone turns to face its direction of travel in transit and on the way home.
+
+In RViz, the depth image is near-dark and far-bright, and the point cloud is coloured by height. The cloud comes from `depth_cloud`, a display-only node: the mission manager never reads it.
 
 ### Finding the right person
 

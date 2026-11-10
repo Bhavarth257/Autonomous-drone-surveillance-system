@@ -2,7 +2,7 @@
 sim.launch.py — city_block scenario: Gazebo + PX4 SITL + bridges + target sim.
 
   ros2 launch follow_sim sim.launch.py [gui:=true] [teleop:=true] [qgc:=false] [mission:=true]
-                                      [camera:=true] [perception:=true]
+                                      [camera:=true] [rviz:=true] [perception:=true]
                                       [px4_dir:=~/PX4-Autopilot]
 
 Gazebo is started here with our world (drone pre-placed on the pad) and PX4
@@ -200,6 +200,17 @@ def launch_setup(context):
         name='camera_view',
         condition=IfCondition(LaunchConfiguration('camera')))
 
+    # Live depth camera in RViz: the image (near is dark, far is bright, up to
+    # the 19 m range) and a 3D point cloud built from it.
+    depth_cloud = Node(
+        package=PKG, executable='depth_cloud', name='depth_cloud', output='screen',
+        condition=IfCondition(LaunchConfiguration('rviz')))
+    depth_view = ExecuteProcess(
+        cmd=['rviz2', '-d', os.path.join(share, 'config', 'depth_view.rviz')],
+        env=desnapped_env({}),
+        name='depth_view',
+        condition=IfCondition(LaunchConfiguration('rviz')))
+
     qgc_images = sorted(glob.glob(os.path.expanduser('~/QGroundControl*.AppImage')))
     qgc = ExecuteProcess(
         cmd=[qgc_images[0] if qgc_images else 'QGroundControl'],
@@ -211,7 +222,7 @@ def launch_setup(context):
         # PX4 polls for the world itself; the delay just keeps logs readable.
         TimerAction(period=3.0, actions=[px4]),
         TimerAction(period=6.0, actions=[px4_params]),
-        TimerAction(period=5.0, actions=[control, command, perception, mission, dashboard, teleop, camera_view, qgc]),
+        TimerAction(period=5.0, actions=[control, command, perception, mission, dashboard, teleop, camera_view, depth_cloud, depth_view, qgc]),
     ]
 
 
@@ -229,6 +240,8 @@ def generate_launch_description():
         DeclareLaunchArgument('dashboard_port', default_value='8080'),
         DeclareLaunchArgument('camera', default_value='true',
                               description='Open a live view of the drone camera'),
+        DeclareLaunchArgument('rviz', default_value='true',
+                              description='Show the live depth image and 3D point cloud in RViz'),
         DeclareLaunchArgument('px4_dir', default_value='~/PX4-Autopilot'),
         OpaqueFunction(function=launch_setup),
     ])

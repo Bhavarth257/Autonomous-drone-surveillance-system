@@ -8,7 +8,7 @@ City-block Gazebo scenario for the human-follow drone (PX4 v1.17, Gazebo Harmoni
 cd ~/Autonomous_Stack
 colcon build --symlink-install
 source install/setup.bash
-# optional args: gui:=true teleop:=true camera:=true
+# optional args: gui:=true teleop:=true camera:=true rviz:=true
 #                perception:=true qgc:=false mission:=true
 ros2 launch follow_sim sim.launch.py
 ```
