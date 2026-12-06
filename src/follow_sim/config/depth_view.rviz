@@ -60,7 +60,7 @@ Visualization Manager:
       Value: true
     - Class: rviz_default_plugins/Image
       Enabled: true
-      Max Value: 19
+      Max Value: 12
       Median window: 5
       Min Value: 0
       Name: Depth camera
@@ -70,7 +70,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /follow/depth_cam/depth_image
+        Value: /follow/tracking_cam/depth_image
       Value: true
   Enabled: true
   Global Options:

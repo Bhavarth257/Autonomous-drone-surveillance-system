@@ -3,8 +3,9 @@
   <!--
     PX4's CGO3 gimbal (Tools/simulation/gz/models/gimbal, meshes still loaded
     from model://gimbal) with the tracking camera swapped for a 69 deg HFOV
-    1280x720 sensor (stock is 115 deg) so a person at 6-15 m stays large enough
-    to detect. fx = fy = 640 / tan(1.204/2) = 931.2 px.
+    1280x720 RGB-D sensor at 15 Hz (stock is a 115 deg RGB camera), standing in
+    for a RealSense with depth aligned to colour. A person at 6-15 m stays
+    large enough to detect. fx = fy = 640 / tan(1.204/2) = 931.2 px.
     Link/joint/topic names are unchanged: PX4's gz_bridge drives
     command/gimbal_{roll,pitch,yaw} and reads camera_imu.
   -->
@@ -268,13 +269,16 @@
         </imu>
       </sensor>
 
-      <sensor name="camera" type="camera">
+      <!-- RGB-D like the RealSense on the real gimbal: one sensor, colour and
+           depth aligned to it, one camera_info for both. Publishes
+           /follow/tracking_cam/{image,depth_image,camera_info} (depth 32FC1,
+           metres; beyond the depth clip is +inf, i.e. no return). -->
+      <sensor name="camera" type="rgbd_camera">
         <gz_frame_id>camera_link</gz_frame_id>
         <pose>-0.074 0 -0.162 0 0 3.14</pose>
         <camera>
           <horizontal_fov>1.204</horizontal_fov>
           <image>
-            <format>R8G8B8</format>
             <format>R8G8B8</format>
             <width>1280</width>
             <height>720</height>
@@ -283,12 +287,17 @@
             <near>0.05</near>
             <far>300</far>
           </clip>
-          <camera_info_topic>/follow/tracking_cam/camera_info</camera_info_topic>
+          <depth_camera>
+            <clip>
+              <near>0.28</near>
+              <far>12</far>
+            </clip>
+          </depth_camera>
         </camera>
         <always_on>1</always_on>
-        <update_rate>30</update_rate>
+        <update_rate>15</update_rate>
         <visualize>false</visualize>
-        <topic>/follow/tracking_cam/image</topic>
+        <topic>/follow/tracking_cam</topic>
       </sensor>
     </link>
 

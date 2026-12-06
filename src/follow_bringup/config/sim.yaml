@@ -1,0 +1,20 @@
+# Simulation (follow_sim): Gazebo's RGB-D camera on the gimbal publishes
+# /follow/tracking_cam/{image,depth_image,camera_info}, depth in 32FC1 metres.
+# Compare hw.yaml: only the camera topics and the measured mount differ.
+
+mission_manager:
+  ros__parameters:
+    home_from_px4: true
+    depth_topic: /follow/tracking_cam/depth_image
+    depth_info_topic: /follow/tracking_cam/camera_info
+    depth_mount: gimbal
+    gimbal_yaw_in_vehicle_frame: false   # PX4 SITL reports the gimbal in the earth frame
+    camera_offset_frd: [0.0, 0.0, 0.14]  # camera from the body origin, m (forward, right, down)
+    depth_max_range_m: 10.0
+
+perception_node:
+  ros__parameters:
+    image_topic: /follow/tracking_cam/image
+    camera_info_topic: /follow/tracking_cam/camera_info
+    gimbal_yaw_in_vehicle_frame: false
+    camera_offset_frd: [0.0, 0.0, 0.14]

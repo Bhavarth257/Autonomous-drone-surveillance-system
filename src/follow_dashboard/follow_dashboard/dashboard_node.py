@@ -9,7 +9,7 @@ Jetson. Binds to 127.0.0.1 by default: Go / Return control a drone, and there
 is no login.
 
   GET  /              the page
-  GET  /api/map       building footprints and pad (NED)
+  GET  /api/map       building footprints (city_map, if given) and pad (NED)
   GET  /api/events    live state, Server-Sent Events, 5 Hz
   GET  /camera.mjpg   camera feed (only encoded while someone is watching)
   POST /api/start     /mission/start
@@ -52,8 +52,16 @@ WGS84_A = 6378137.0
 WGS84_E2 = 6.69437999014e-3
 
 
+NO_MAP = {'buildings': [], 'pad': {'n': 0.0, 'e': 0.0, 'size': 3.0}, 'origin': None}
+
+
 def load_map(path):
-    """Buildings and pad from city_map.yaml, converted from Gazebo ENU to NED."""
+    """
+    Buildings and pad from city_map.yaml, converted from Gazebo ENU to NED.
+    An empty path (a real flight with no map) gives just the pad at home.
+    """
+    if not path:
+        return NO_MAP
     with open(path) as f:
         m = yaml.safe_load(f)
     px, py = m['pad']['x'], m['pad']['y']
@@ -99,9 +107,9 @@ class DashboardNode(Node):
         self.port = p('port', 8080).value
         share = get_package_share_directory('follow_dashboard')
         self.web_dir = os.path.join(share, 'web')
-        city_map = p('city_map', '').value or os.path.join(
-            get_package_share_directory('follow_sim'), 'config', 'city_map.yaml')
-        self.map = load_map(city_map)
+        self.map = load_map(p('city_map', '').value)
+        # GPS -> map frame: PX4's local-frame origin once it has one, else the map's.
+        self.px4_origin = None
         image_topic = p('image_topic', '/perception/debug_image').value
 
         self.lock = threading.Lock()
@@ -149,6 +157,8 @@ class DashboardNode(Node):
         })
 
     def on_pos(self, m):
+        if m.xy_global:
+            self.px4_origin = {'lat': float(m.ref_lat), 'lon': float(m.ref_lon), 'x': 0.0, 'y': 0.0}
         self._update('vehicle', {
             'n': float(m.x), 'e': float(m.y), 'alt': float(-m.z),
             'speed': float(np.hypot(m.vx, m.vy)), 'heading': float(m.heading),
@@ -171,7 +181,10 @@ class DashboardNode(Node):
         })
 
     def on_gps(self, m):
-        n, e = gps_to_ned(m.latitude, m.longitude, self.map['origin'])
+        origin = self.px4_origin or self.map['origin']
+        if origin is None:
+            return  # nowhere to place it until PX4 has a global position
+        n, e = gps_to_ned(m.latitude, m.longitude, origin)
         self._update('gps', {'lat': m.latitude, 'lon': m.longitude, 'n': n, 'e': e,
                              'accuracy': math.sqrt(max(m.position_covariance[0], 0.0))})
 

@@ -1,0 +1,54 @@
+# The real drone: Pixhawk 6C/6X over UART, Jetson, RealSense D435i/D455 on
+# the gimbal (namespace follow, name rs: topics /follow/rs/...).
+# Values marked MEASURE must be set for your airframe before flying.
+
+mission_manager:
+  ros__parameters:
+    home_from_px4: true          # home = where PX4 set it (arming position)
+    depth_topic: /follow/rs/aligned_depth_to_color/image_raw   # 16UC1, mm
+    depth_info_topic: /follow/rs/aligned_depth_to_color/camera_info
+    depth_scale_16u: 0.001       # RealSense default depth unit: 1 mm
+    depth_mount: gimbal
+    # MEASURE: false if the gimbal reports its yaw in the earth frame, true if
+    # relative to the vehicle (MAVLink GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME).
+    # Check: yaw the drone with the gimbal yaw locked and watch
+    # /fmu/out/gimbal_device_attitude_status: earth-frame q does not change.
+    gimbal_yaw_in_vehicle_frame: false
+    # MEASURE: camera optical centre from the Pixhawk (body origin), metres,
+    # forward / right / down, with the gimbal level.
+    camera_offset_frd: [0.0, 0.0, 0.10]
+    # Depth beyond this is ignored. It also sets the speed limit near
+    # obstacles: 8 m gives about 3.4 m/s (0.5 s reaction, 2.5 m/s^2 braking,
+    # 4 m margin). Raise it only after checking the depth noise at range.
+    depth_max_range_m: 8.0
+    depth_min_range_m: 0.3
+    # First flights: slower than the simulation, lower search.
+    max_speed_mps: 5.0
+    search_alt_m: 30.0           # MEASURE: above everything at the site
+    search_max_radius_m: 60.0
+    map_border_m: 200.0          # the stack only flies within this of home
+
+perception_node:
+  ros__parameters:
+    image_topic: /follow/rs/color/image_raw
+    camera_info_topic: /follow/rs/color/camera_info
+    gimbal_yaw_in_vehicle_frame: false   # same as above
+    camera_offset_frd: [0.0, 0.0, 0.10]  # same as above
+    imgsz: 640                   # Jetson: smaller network input
+    detect_rate_hz: 10.0
+
+command_node:
+  ros__parameters:
+    target_system: 1             # PX4 MAV_SYS_ID
+
+# Bench check of the camera pose chain (not started by hw.launch.py):
+#   ros2 run follow_sim depth_cloud --ros-args --params-file <this file>
+#   rviz2 -d $(ros2 pkg prefix follow_sim)/share/follow_sim/config/depth_view.rviz
+depth_cloud:
+  ros__parameters:
+    depth_topic: /follow/rs/aligned_depth_to_color/image_raw
+    depth_info_topic: /follow/rs/aligned_depth_to_color/camera_info
+    depth_mount: gimbal
+    gimbal_yaw_in_vehicle_frame: false   # same as above
+    camera_offset_frd: [0.0, 0.0, 0.10]  # same as above
+    depth_max_range_m: 8.0

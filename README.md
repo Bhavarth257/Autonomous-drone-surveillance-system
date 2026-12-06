@@ -2,9 +2,9 @@
 
 A person who needs help shares their GPS location by choice. On one command, the drone takes off, flies to them around buildings, confirms the right person with its camera, and stays with them until it is told to come home.
 
-Everything runs in simulation today. An NVIDIA Jetson on a real x500 is the planned next step.
+It is tested in simulation. The same stack, with the same launch file and nodes, starts on an NVIDIA Jetson with a Pixhawk and a RealSense through [`follow_bringup`](src/follow_bringup/README.md). It has not flown on hardware yet.
 
-**Stack:** PX4 v1.17 · Gazebo Harmonic · ROS 2 Jazzy · x500 with a 3-axis gimbal camera and a depth camera
+**Stack:** PX4 v1.17 · Gazebo Harmonic · ROS 2 Jazzy (or Humble on Ubuntu 22.04) · x500 with a 3-axis gimbal RGB-D camera, which both tracks the person and sees obstacles
 
 ![Dashboard while the drone circles a person it has confirmed with its camera](docs/images/dashboard.png)
 
@@ -37,6 +37,7 @@ Everything runs in simulation today. An NVIDIA Jetson on a real x500 is the plan
 ### Prerequisites
 
 - Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, `ros-jazzy-ros-gz`
+- or Ubuntu 22.04, ROS 2 Humble, Gazebo Harmonic, and a Harmonic build of `ros_gz`: `ros-humble-ros-gzharmonic`, or `ros_gz` (humble branch) built from source with `GZ_VERSION=harmonic` if you need to keep the Fortress `ros-humble-ros-gz`. The Fortress bridge cannot reach the Harmonic simulator, and the launch refuses to start with it
 - PX4-Autopilot v1.17 at `~/PX4-Autopilot`, built with `make px4_sitl`
 - `MicroXRCEAgent` on the `PATH`
 - Perception environment (PyTorch and YOLO, about 6 GB): `tools/setup_perception.sh`
@@ -50,7 +51,7 @@ source install/setup.bash
 ros2 launch follow_sim sim.launch.py
 ```
 
-This starts Gazebo, PX4, perception, the mission manager, the dashboard, and windows for the keyboard, the camera and the depth view (a depth image and a 3D point cloud, in RViz).
+This starts Gazebo, PX4, the follow stack (perception, the mission manager, the dashboard, from `follow_bringup`'s `core.launch.py`), and windows for the keyboard, the camera and the depth view (a depth image and a 3D point cloud, in RViz).
 
 Options go on the end of the launch command, written as `name:=value`. These are the defaults:
 
@@ -67,6 +68,7 @@ System
   mission:=true              mission manager
   dashboard:=true            web dashboard
   dashboard_port:=8080       dashboard port
+  core:=true                 false: simulator only, to run the stack separately (follow_bringup hw.launch.py)
 
 Paths
   px4_dir:=~/PX4-Autopilot   where PX4 is installed
@@ -225,8 +227,10 @@ Mission and control
   /control/trajectory             TrajectorySetpoint, 20 Hz: position, velocity and yaw
 
 Cameras
-  /follow/depth_cam/depth_image   Image, 640x480, 15 Hz: depth
-  /follow/tracking_cam/image      Image, 1280x720, 30 Hz: gimbal camera
+  /follow/tracking_cam/image        Image, 1280x720, 15 Hz: gimbal camera, colour
+  /follow/tracking_cam/depth_image  Image, 1280x720, 15 Hz: depth aligned to the colour image
+  /follow/tracking_cam/camera_info  CameraInfo: intrinsics of both
+  (on the drone: /follow/rs/color/... and /follow/rs/aligned_depth_to_color/..., set in the params file)
 
 Simulation only
   /sim/obstacles                  String: added obstacles as JSON, for display and checks only
@@ -274,13 +278,15 @@ Return home, or a battery at 30 %, moves any flying stage to `RETURN`. If PX4 le
 - **Map:** buildings come from `city_map.yaml` on a 3D grid with 2 m cells. Each is padded by 4 m at the sides and 3 m above the roof. The drone flies between 3 m and 60 m.
 - **Route:** A\* minimises flight time, so climbing over a low building competes fairly with going around a tall one. The result is shortened to straight line-of-sight legs.
 - **Following the route:** a point 4 m ahead on the path pulls the drone along. It slows for each corner, because taking a right angle at full speed overshoots by more than the safety margin.
-- **Speed:** up to 6 m/s below the rooftops, so the depth camera can always stop it in time, and 8 m/s above them.
+- **Speed:** below the rooftops, no faster than the depth camera can stop it for: 4.4 m/s with its 10 m range, allowing 0.5 s to react, braking at 2.5 m/s² and the 4 m margin. Above them, 8 m/s. Without a map nothing is known to be clear, so the lower limit applies at every height.
 - **Replanning:** every 5 s, whenever the path ahead is blocked, or when the goal moves. If the block is within braking distance, it holds position until a new path arrives.
 - **Inside a safety zone:** if a margin or a new detection ends up around the drone, it leaves by the nearest edge and cannot go back in.
 
 ### Depth-camera obstacle avoidance
 
-Each depth frame is projected into the map (`depth_mapper`). Anything that is not a known building and is above 2.2 m, clear of people's heads, is marked occupied with a 4 m margin. Marks last 30 s and are refreshed while the obstacle stays in view. The camera sees 18 m ahead, and the drone turns to face its direction of travel in transit and on the way home.
+There is one camera, on the gimbal, giving colour and depth aligned to it, as a RealSense does. Each depth frame is placed where the camera was when it was taken: PX4's position and attitude and the gimbal's attitude, interpolated to the frame's timestamp. It is then projected into the map (`depth_mapper`). Anything that is not a known building and is above 2.2 m, clear of people's heads, is marked occupied with a 4 m margin. Marks last 30 s and are refreshed while the obstacle stays in view.
+
+The depth camera sees 10 m. In transit and on the way home, the drone turns to face its direction of travel and the gimbal looks ahead and 15° down. Below the rooftops, if no depth frame has been mapped for 1 s (camera stopped, or frames that cannot be placed), the drone holds position. Start is refused until depth is flowing.
 
 In RViz, the depth image is near-dark and far-bright, and the point cloud is coloured by height. The cloud comes from `depth_cloud`, a display-only node: the mission manager never reads it.
 
@@ -298,6 +304,7 @@ In RViz, the depth image is near-dark and far-bright, and the point cloud is col
 Mission manager stalls for 500 ms   flight_control_node holds a hover
 Offboard link lost                  PX4 flies home by itself at the tallest building + 6 m
 Battery at 30 %                     returns home, and refuses to start at or below that
+Depth camera blind for 1 s          holds position below the rooftops; start is refused
 Someone on the pad                  stops 8 m short, looks, holds until clear for 2 s
 No clear standoff point             picks another bearing with a clear camera view of the person
 ```
@@ -329,13 +336,14 @@ Autonomous_Stack/
 │   │   ├── follow_sim/        teleop, GPS sim, obstacle spawner, world generator
 │   │   ├── launch/            sim.launch.py
 │   │   ├── models/
-│   │   │   ├── x500_follow/   drone: gimbal + depth camera
-│   │   │   ├── follow_gimbal/ 3-axis gimbal camera
+│   │   │   ├── x500_follow/   drone: x500 + gimbal
+│   │   │   ├── follow_gimbal/ 3-axis gimbal, RGB-D camera
 │   │   │   ├── target_human/  person you drive
 │   │   │   ├── pedestrian/    scripted walkers
 │   │   │   └── casual_female/ distractor person
 │   │   ├── worlds/            city_block.sdf (generated)
 │   │   └── test/
+│   ├── follow_bringup/        the stack's launch: core (sim and drone), hw (Jetson), params
 │   ├── follow_mission/        mission + planning (C++)
 │   │   ├── include/           map, planner, depth mapper, motion
 │   │   ├── src/               mission_manager.cpp + planning lib
@@ -398,10 +406,11 @@ Landing error from pad centre              0.10 m
 ## Known limits
 
 - **Simulated data only.** People, camera, GPS and battery are all simulated, and real footage will behave differently.
+- **Not flown on hardware.** `hw.launch.py` and its parameters exist, but camera offset and gimbal yaw frame still have to be measured on the airframe, and YOLO runs in PyTorch (TensorRT not built). See [`follow_bringup`](src/follow_bringup/README.md).
+- **Scored evaluation predates the gimbal RGB-D camera.** The figures above were measured with the earlier fixed forward depth camera; `tools/check_obstacles.py` and `tools/check_phase3.py` pass with the new one, but `tools/evaluate.py` has not been rerun.
 - **Camera lock is not yet reliable after some moves.** One run kept the lock for only 6.4 % of a walk round a corner, and one re-lock timed out at 70 s. Neither is explained yet.
-- **Side blind spot.** While following or circling, the depth camera faces the person, so an obstacle off to the side may go unseen.
+- **Depth only where the gimbal looks.** One camera tracks the person and sees obstacles. While following or circling it faces the person, so an obstacle off to the side may go unseen.
 - **Dashboard has no login.** It is safe only while bound to localhost.
-- **Jetson port not started.** A TensorRT detector path is planned but not built.
 
 Design and requirements are in [`docs/design/human_follow_design.md`](docs/design/human_follow_design.md).
 

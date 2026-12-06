@@ -21,7 +21,9 @@
  *  - follow/orbit points swing around buildings and keep a clear sight line
  *    to the person; the orbit reverses instead of entering a wall;
  *  - a blocked path ahead triggers a replan, and a block within the braking
- *    distance holds position until the new path arrives.
+ *    distance holds position until the new path arrives;
+ *  - below rooftops, no fresh depth frame for depth_timeout_s holds position
+ *    (camera unplugged, frames that cannot be placed), and start is refused.
  *
  * Safety (Phase 6): low battery starts RETURN by itself; RETURN stops short
  * of the pad, looks at it, and only lands once nobody is standing on it.
@@ -37,8 +39,10 @@
  *   /fmu/out/vehicle_status_v1           px4_msgs/VehicleStatus
  *   /fmu/out/vehicle_land_detected       px4_msgs/VehicleLandDetected
  *   /fmu/out/battery_status_v1           px4_msgs/BatteryStatus
+ *   /fmu/out/gimbal_device_attitude_status  px4_msgs/GimbalDeviceAttitudeStatus (depth camera on the gimbal)
+ *   /fmu/out/home_position_v1            px4_msgs/HomePosition (home_from_px4)
  *   /perception/tracks                   follow_msgs/TrackArray (is the pad clear?)
- *   /follow/depth_cam/depth_image        sensor_msgs/Image (32FC1)
+ *   <depth_topic>, <depth_info_topic>    sensor_msgs/Image (32FC1 m or 16UC1 mm), CameraInfo
  *   <target_topic>                       follow_msgs/TargetState (NED, PX4 local; source says
  *                                        whether it is GPS-only or camera-confirmed)
  * Publications:
@@ -67,6 +71,8 @@
 #include <geometry_msgs/msg/pose_array.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <px4_msgs/msg/battery_status.hpp>
+#include <px4_msgs/msg/gimbal_device_attitude_status.hpp>
+#include <px4_msgs/msg/home_position.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_attitude.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
@@ -74,11 +80,13 @@
 #include <px4_msgs/msg/vehicle_local_position.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
+#include "follow_mission/camera_model.hpp"
 #include "follow_mission/city_map.hpp"
 #include "follow_mission/depth_mapper.hpp"
 #include "follow_mission/motion.hpp"
@@ -100,6 +108,8 @@ constexpr uint16_t kCmdGimbalConfigure = 1001;
 constexpr double kMaxTravelYawErr = 0.6;  // rad: turn toward travel before moving
 constexpr double kEscape = 4.0;           // m: may start inside occupied space, must leave within this
 constexpr double kMinPathSpeed = 1.5;     // m/s: floor when slowing for corners, so a path always finishes
+constexpr double kMaxPoseAge = 0.5;       // s: newest pose data may lag a depth frame by at most this
+constexpr double kPx4SameClock = 0.1;     // s: PX4 stamps within this of their arrival are taken as they are
 
 const char *state_name(uint8_t s) {
   switch (s) {
@@ -149,10 +159,9 @@ class MissionManager : public rclcpp::Node {
     gimbal_yaw_limit_ = declare_parameter("gimbal_yaw_limit_deg", 20.0);
     lookahead_ = declare_parameter("path_lookahead_m", 4.0);
     corner_tol_ = declare_parameter("path_corner_tolerance_m", 1.0);
-    // Below rooftops unmapped obstacles can appear; fly no faster than the
-    // 18 m depth camera can stop for (v^2 / 2a + 4 m margin + latency).
-    canyon_speed_ = declare_parameter("canyon_max_speed_mps", 6.0);
     replan_period_ = declare_parameter("replan_period_s", 5.0);
+    // Home (the pad): from PX4's home position, or fixed parameters (NED, PX4 local).
+    home_from_px4_ = declare_parameter("home_from_px4", true);
     home_ = {declare_parameter("home_n", 0.0), declare_parameter("home_e", 0.0), 0.0};
     battery_return_ = declare_parameter("battery_return_fraction", 0.30);
     pad_check_dist_ = declare_parameter("pad_check_distance_m", 8.0);
@@ -160,21 +169,48 @@ class MissionManager : public rclcpp::Node {
     pad_clear_time_ = declare_parameter("pad_clear_time_s", 2.0);
     const auto target_topic = declare_parameter<std::string>("target_topic", "/target/estimate");
     const auto city_map_path = declare_parameter<std::string>("city_map", "");
-    const bool use_depth = declare_parameter("use_depth_camera", true);
+    use_depth_ = declare_parameter("use_depth_camera", true);
+    // Below rooftops, no depth frame mapped for this long means flying blind: hold.
+    depth_timeout_ = declare_parameter("depth_timeout_s", 1.0);
 
-    // Known map + planner
+    // Depth camera: topics, mount and range. Intrinsics come from camera_info.
+    const auto depth_topic = declare_parameter<std::string>("depth_topic", "/follow/tracking_cam/depth_image");
+    const auto depth_info_topic = declare_parameter<std::string>("depth_info_topic", "/follow/tracking_cam/camera_info");
+    const auto mount = declare_parameter<std::string>("depth_mount", "gimbal");
+    if (mount != "gimbal" && mount != "body")
+      throw std::runtime_error("depth_mount must be 'gimbal' or 'body', not '" + mount + "'");
+    cam_mount_.on_gimbal = mount == "gimbal";
+    cam_mount_.gimbal_yaw_in_vehicle_frame = declare_parameter("gimbal_yaw_in_vehicle_frame", false);
+    const auto off = declare_parameter<std::vector<double>>("camera_offset_frd", {0.0, 0.0, 0.14});
+    if (off.size() != 3) throw std::runtime_error("camera_offset_frd needs 3 values (m, body FRD)");
+    cam_mount_.offset_frd = {off[0], off[1], off[2]};
+    depth_cfg_.max_range = declare_parameter("depth_max_range_m", depth_cfg_.max_range);
+    depth_cfg_.min_range = declare_parameter("depth_min_range_m", depth_cfg_.min_range);
+    depth_scale_16u_ = declare_parameter("depth_scale_16u", 0.001);
+
+    // Below rooftops (everywhere, without a map) unmapped obstacles can appear:
+    // fly no faster than the depth camera can stop for. <= 0 derives it from
+    // the depth range: reaction latency, braking, and the obstacle margin.
+    canyon_speed_ = declare_parameter("canyon_max_speed_mps", -1.0);
+    if (canyon_speed_ <= 0.0)
+      canyon_speed_ = std::min(max_speed_, fm::max_safe_speed(depth_cfg_.max_range, max_accel_, depth_cfg_.inflate,
+                                                              declare_parameter("depth_reaction_s", 0.5)));
+
+    // Known map + planner. Without a map file the grid starts empty around
+    // home and only the depth camera fills it.
     fm::MapConfig mc;
     mc.res = declare_parameter("map_resolution_m", mc.res);
     mc.margin_xy = declare_parameter("map_margin_xy_m", mc.margin_xy);
     mc.margin_z = declare_parameter("map_margin_z_m", mc.margin_z);
     mc.floor_alt = declare_parameter("map_floor_alt_m", mc.floor_alt);
-    if (city_map_path.empty()) throw std::runtime_error("parameter 'city_map' is required");
-    const fm::CityMap city = fm::load_city_map(city_map_path);
+    mc.border = declare_parameter("map_border_m", mc.border);
+    const fm::CityMap city = city_map_path.empty() ? fm::CityMap{} : fm::load_city_map(city_map_path);
     map_ = std::make_unique<fm::OccupancyMap>(fm::build_occupancy(city, mc));
     planner_ = std::make_unique<fm::TimeAStar>(*map_, fm::PlannerLimits{max_speed_, 3.0, 1.5});
     // Search spiral flies above every building plus margin.
     search_alt_ = std::max(declare_parameter("search_alt_m", 45.0), city.max_height + mc.margin_z + 2.0);
-    rooftop_alt_ = city.max_height + mc.margin_z;
+    // With no map nothing is known to be clear at any height: always the canyon speed.
+    rooftop_alt_ = city.buildings.empty() ? mc.top_alt : city.max_height + mc.margin_z;
 
     const auto px4_qos = rclcpp::QoS(rclcpp::SensorDataQoS());
     lpos_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
@@ -182,12 +218,33 @@ class MissionManager : public rclcpp::Node {
           veh_ = {m->x, m->y, m->z};
           heading_ = m->heading;
           lpos_valid_ = m->xy_valid && m->z_valid;
+          // PX4 stamps are on the ROS clock while UXRCE_DDS_SYNCT=1 (PX4 default);
+          // the mappers cover the seconds PX4 takes to re-sync after a clock jump.
+          if (lpos_valid_) pos_buf_.add(pos_clock_.to_ros(m->timestamp_sample * 1e-6, now().seconds()), veh_);
         });
     att_sub_ = create_subscription<px4_msgs::msg::VehicleAttitude>(
         "/fmu/out/vehicle_attitude", px4_qos, [this](px4_msgs::msg::VehicleAttitude::SharedPtr m) {
           q_ = {m->q[0], m->q[1], m->q[2], m->q[3]};
           have_att_ = true;
+          att_buf_.add(att_clock_.to_ros(m->timestamp_sample * 1e-6, now().seconds()), q_);
         });
+    gimbal_sub_ = create_subscription<px4_msgs::msg::GimbalDeviceAttitudeStatus>(
+        "/fmu/out/gimbal_device_attitude_status", px4_qos,
+        [this](px4_msgs::msg::GimbalDeviceAttitudeStatus::SharedPtr m) {
+          gimbal_buf_.add(gimbal_clock_.to_ros(m->timestamp * 1e-6, now().seconds()),
+                          {m->q[0], m->q[1], m->q[2], m->q[3]});
+        });
+    if (home_from_px4_) {
+      home_sub_ = create_subscription<px4_msgs::msg::HomePosition>(
+          "/fmu/out/home_position_v1", px4_qos, [this](px4_msgs::msg::HomePosition::SharedPtr m) {
+            if (!m->valid_lpos) return;
+            const fm::Vec3 h{m->x, m->y, 0.0};
+            if (!have_home_ || (h - home_).norm_xy() > 0.5)
+              RCLCPP_INFO(get_logger(), "home from PX4: N %.1f E %.1f", h.x, h.y);
+            home_ = h;
+            have_home_ = true;
+          });
+    }
     status_sub_ = create_subscription<VehicleStatus>(
         "/fmu/out/vehicle_status_v1", px4_qos, [this](VehicleStatus::SharedPtr m) {
           armed_ = m->arming_state == VehicleStatus::ARMING_STATE_ARMED;
@@ -217,10 +274,17 @@ class MissionManager : public rclcpp::Node {
       target_rx_ = now();
       have_target_ = true;
     });
-    if (use_depth) {
+    if (use_depth_) {
       depth_sub_ = create_subscription<sensor_msgs::msg::Image>(
-          "/follow/depth_cam/depth_image", px4_qos,
-          [this](sensor_msgs::msg::Image::SharedPtr m) { on_depth(*m); });
+          depth_topic, px4_qos, [this](sensor_msgs::msg::Image::SharedPtr m) { on_depth(*m); });
+      depth_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+          depth_info_topic, px4_qos, [this](sensor_msgs::msg::CameraInfo::SharedPtr m) {
+            const fm::Intrinsics k{int(m->width), int(m->height), m->k[0], m->k[4], m->k[2], m->k[5]};
+            if (k.valid() && !depth_k_.valid())
+              RCLCPP_INFO(get_logger(), "depth intrinsics: %dx%d fx %.1f fy %.1f cx %.1f cy %.1f", k.width, k.height,
+                          k.fx, k.fy, k.cx, k.cy);
+            if (k.valid()) depth_k_ = k;
+          });
     }
 
     traj_pub_ = create_publisher<px4_msgs::msg::TrajectorySetpoint>("/control/trajectory", px4_qos);
@@ -243,9 +307,13 @@ class MissionManager : public rclcpp::Node {
     state_timer_ = create_wall_timer(100ms, [this]() { publish_state(); });
     gimbal_timer_ = create_wall_timer(100ms, [this]() { update_gimbal(); });
     sensed_timer_ = create_wall_timer(500ms, [this]() { publish_sensed(); });
-    RCLCPP_INFO(get_logger(), "mission_manager ready: %zu buildings, grid %dx%dx%d @ %.1f m, target %s, depth %s",
-                city.buildings.size(), map_->nx(), map_->ny(), map_->nz(), mc.res, target_topic.c_str(),
-                use_depth ? "on" : "off");
+    RCLCPP_INFO(get_logger(),
+                "mission_manager ready: %zu buildings%s, grid %dx%dx%d @ %.1f m, target %s, depth %s (%s mount, "
+                "%.0f m range, %.1f m/s below rooftops), home %s",
+                city.buildings.size(), city_map_path.empty() ? " (no map: depth camera only)" : "", map_->nx(),
+                map_->ny(), map_->nz(), mc.res, target_topic.c_str(), use_depth_ ? depth_topic.c_str() : "off",
+                cam_mount_.on_gimbal ? "gimbal" : "body", depth_cfg_.max_range, canyon_speed_,
+                home_from_px4_ ? "from PX4" : "from parameters");
   }
 
  private:
@@ -266,7 +334,19 @@ class MissionManager : public rclcpp::Node {
     } else if (!target_valid()) {
       res->success = false;
       res->message = "no target position";
+    } else if (depth_blind()) {
+      res->success = false;
+      res->message = "no depth frames being mapped (camera, camera_info or PX4 time sync)";
     } else {
+      if (home_from_px4_ && !have_home_) {
+        // PX4 publishes home only when it changes, so a stack started after
+        // PX4 set it never hears it. PX4 resets home to where it arms, i.e.
+        // here, and publishes that on arming.
+        home_ = {veh_.x, veh_.y, 0.0};
+        have_home_ = true;
+        RCLCPP_INFO(get_logger(), "home: no home heard from PX4 yet, using the take-off point N %.1f E %.1f",
+                    home_.x, home_.y);
+      }
       takeoff_xy_ = veh_;
       ref_.reset(veh_);
       yaw_sp_ = heading_;
@@ -509,6 +589,15 @@ class MissionManager : public rclcpp::Node {
         yaw_goal = fm::bearing(veh_, target_);
       }
     }
+    // Closed loop on the depth camera: below rooftops (everywhere without a
+    // map) obstacles are only known from it, so without fresh depth hold
+    // position instead of flying on what the map last held.
+    if (airborne_state() && -veh_.z < rooftop_alt_ && depth_blind()) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "depth camera blind for %.1f s: holding",
+                           steady_now() - last_depth_ok_);
+      goal = ref_.pos();
+      goal_vel = {};
+    }
     if (nav_state_ == VehicleStatus::NAVIGATION_STATE_OFFBOARD) offboard_seen_ = true;
     ref_.step(goal, goal_vel, veh_, kDt);
     yaw_sp_ = fm::step_yaw(yaw_sp_, yaw_goal, yaw_rate_, kDt);
@@ -624,15 +713,56 @@ class MissionManager : public rclcpp::Node {
   }
 
   // ------------------------------------------------------------ depth camera
+  /**
+   * One depth frame into the map. The camera is placed where it was when the
+   * frame was taken: vehicle position, vehicle attitude and (on a gimbal) the
+   * gimbal attitude, interpolated to the frame's stamp on the ROS clock.
+   * Frames that cannot be placed are dropped, loudly: mapping with a wrong
+   * pose would put obstacles in the wrong place.
+   */
   void on_depth(const sensor_msgs::msg::Image &m) {
-    if (++depth_frames_ % 2) return;  // 15 Hz -> 7.5 Hz
-    if (!have_att_ || !lpos_valid_ || state_ == MissionState::IDLE) return;
-    if (m.encoding != "32FC1" || int(m.width) != depth_cam_.width || int(m.height) != depth_cam_.height) {
-      RCLCPP_WARN_ONCE(get_logger(), "unexpected depth image %ux%u %s", m.width, m.height, m.encoding.c_str());
+    const double arrival = now().seconds();
+    const double t = stamp_mapper_.to_ros(m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, arrival);
+    if (++depth_frames_ % 2) return;  // halve the rate: 15 Hz -> 7.5 Hz
+    if (!have_att_ || !lpos_valid_) return;
+    if (!depth_k_.valid()) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "depth frames but no camera_info yet: not mapping");
       return;
     }
-    const auto *d = reinterpret_cast<const float *>(m.data.data());
-    const auto pts = fm::depth_points(*map_, d, depth_cam_, q_, veh_, depth_cfg_);
+    if (int(m.width) != depth_k_.width || int(m.height) != depth_k_.height) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                           "depth image %ux%u does not match its camera_info %dx%d: not mapping (align depth "
+                           "to the camera it is described by)",
+                           m.width, m.height, depth_k_.width, depth_k_.height);
+      return;
+    }
+    std::string err;
+    if (!fm::decode_depth(m.data.data(), m.data.size(), m.step, int(m.width), int(m.height), m.encoding,
+                          m.is_bigendian, depth_scale_16u_, depth_buf_, err)) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "depth image: %s: not mapping", err.c_str());
+      return;
+    }
+    if (pos_buf_.empty() || att_buf_.empty() || (cam_mount_.on_gimbal && gimbal_buf_.empty())) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "no %s attitude from PX4: not mapping depth",
+                           gimbal_buf_.empty() ? "gimbal" : "vehicle");
+      return;
+    }
+    // Stale pose data means the camera's pose at this frame is unknown.
+    const double newest = std::min({pos_buf_.newest_time(), att_buf_.newest_time(),
+                                    cam_mount_.on_gimbal ? gimbal_buf_.newest_time() : t});
+    if (t - newest > kMaxPoseAge) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                           "depth frame %.2f s newer than the latest pose: not mapping (check PX4 time sync)",
+                           t - newest);
+      return;
+    }
+    last_depth_ok_ = steady_now();  // the frame can be placed: the camera is working
+    if (state_ == MissionState::IDLE) return;  // on the ground: nothing to map
+    const auto nlerp = [](const fm::Quat &a, const fm::Quat &b, double s) { return fm::quat_nlerp(a, b, s); };
+    const fm::Quat qv = att_buf_.at(t, nlerp);
+    const fm::Quat qg = cam_mount_.on_gimbal ? gimbal_buf_.at(t, nlerp) : qv;
+    const fm::CameraPose cam = fm::camera_pose(cam_mount_, pos_buf_.at(t, fm::lerp_vec), qv, qg);
+    const auto pts = fm::depth_points(*map_, depth_buf_.data(), depth_k_, cam, depth_cfg_);
     pending_hits_.insert(pending_hits_.end(), pts.begin(), pts.end());
     apply_hits();
   }
@@ -701,6 +831,9 @@ class MissionManager : public rclcpp::Node {
     clear_path();
     transition(MissionState::LOST, target_valid() ? "camera lost the target" : "target position stale");
   }
+
+  /** No depth frame placed recently (always false with use_depth_camera off). */
+  bool depth_blind() const { return use_depth_ && steady_now() - last_depth_ok_ > depth_timeout_; }
 
   bool airborne_state() const {
     return state_ != MissionState::IDLE && state_ != MissionState::LANDING && state_ != MissionState::TAKEOFF;
@@ -822,9 +955,21 @@ class MissionManager : public rclcpp::Node {
   fm::Vec3 pending_goal_{}, plan_goal_{};
   double plan_time_{-1e9};
   unsigned plan_gen_{0}, pending_gen_{0};
-  fm::DepthCamera depth_cam_;
   fm::DepthMapperConfig depth_cfg_;
+  fm::CameraMount cam_mount_;
+  fm::Intrinsics depth_k_;  // from camera_info; invalid until the first one
+  double depth_scale_16u_{0.001};
+  std::vector<float> depth_buf_;
+  fm::StampMapper stamp_mapper_;  // depth frames
+  fm::StampMapper pos_clock_{1.0, kPx4SameClock}, att_clock_{1.0, kPx4SameClock}, gimbal_clock_{1.0, kPx4SameClock};
+  bool use_depth_{true};
+  double depth_timeout_{1.0};
+  double last_depth_ok_{-1e9};  // steady clock
+  fm::TimedBuffer<fm::Vec3> pos_buf_;
+  fm::TimedBuffer<fm::Quat> att_buf_;
+  fm::TimedBuffer<fm::Quat> gimbal_buf_;
   unsigned depth_frames_{0};
+  bool home_from_px4_{true}, have_home_{false};
   std::vector<fm::Vec3> pending_hits_;
   struct SensedPoint {
     fm::Vec3 point;
@@ -866,6 +1011,9 @@ class MissionManager : public rclcpp::Node {
   rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr land_sub_;
   rclcpp::Subscription<TargetState>::SharedPtr target_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr depth_info_sub_;
+  rclcpp::Subscription<px4_msgs::msg::GimbalDeviceAttitudeStatus>::SharedPtr gimbal_sub_;
+  rclcpp::Subscription<px4_msgs::msg::HomePosition>::SharedPtr home_sub_;
   rclcpp::Publisher<px4_msgs::msg::TrajectorySetpoint>::SharedPtr traj_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr arm_pub_, offboard_pub_;
   rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr land_pub_;

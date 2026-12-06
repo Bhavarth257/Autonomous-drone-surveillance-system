@@ -1,9 +1,16 @@
 """
 sim.launch.py — city_block scenario: Gazebo + PX4 SITL + bridges + target sim.
 
+Runs on Ubuntu 24.04 / ROS 2 Jazzy and on Ubuntu 22.04 / ROS 2 Humble. Both
+use Gazebo Harmonic; on Humble the ros_gz bridge must be a Harmonic build.
+
   ros2 launch follow_sim sim.launch.py [gui:=true] [teleop:=true] [qgc:=false] [mission:=true]
                                       [camera:=true] [rviz:=true] [perception:=true]
-                                      [px4_dir:=~/PX4-Autopilot]
+                                      [core:=true] [px4_dir:=~/PX4-Autopilot]
+
+The follow stack itself comes from follow_bringup's core.launch.py with
+config/sim.yaml, exactly as on the drone. core:=false leaves it out, to run
+it separately (e.g. follow_bringup hw.launch.py fcu:=none camera:=none).
 
 Gazebo is started here with our world (drone pre-placed on the pad) and PX4
 runs in standalone mode, attaching to model x500_follow_0. The world has no
@@ -11,12 +18,14 @@ world-level plugins, so Gazebo loads PX4's server.config.
 """
 import glob
 import os
+import subprocess
 
 import yaml
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, ExecuteProcess, OpaqueFunction,
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, OpaqueFunction,
                             SetEnvironmentVariable, TimerAction)
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -40,7 +49,29 @@ def desnapped_env(extra):
     return env
 
 
+def check_bridge_is_harmonic():
+    """
+    Refuse to start with a ros_gz_bridge built for Gazebo Fortress. It links
+    ignition-transport11, which cannot talk to the Harmonic server: PX4 still
+    flies (it uses XRCE-DDS), but cameras and the person's position never
+    arrive and nothing says why. On Humble, ros-humble-ros-gz is the Fortress
+    build; use ros-humble-ros-gzharmonic or build ros_gz with GZ_VERSION=harmonic.
+    """
+    exe = os.path.join(get_package_prefix('ros_gz_bridge'), 'lib', 'ros_gz_bridge', 'parameter_bridge')
+    try:
+        libs = subprocess.run(['ldd', exe], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return  # cannot tell; don't block the launch
+    if 'ignition-transport' in libs:
+        raise RuntimeError(
+            f'{exe} is built for Gazebo Fortress (links ignition-transport), but this simulation '
+            'runs Gazebo Harmonic: no camera or person data would reach ROS. Source a Harmonic '
+            'build of ros_gz first (e.g. ~/ros_gz_ws/install/setup.bash, built with '
+            'GZ_VERSION=harmonic), or install ros-humble-ros-gzharmonic.')
+
+
 def launch_setup(context):
+    check_bridge_is_harmonic()
     share = get_package_share_directory(PKG)
     px4_dir = os.path.expanduser(LaunchConfiguration('px4_dir').perform(context))
     px4_build = os.path.join(px4_dir, 'build', 'px4_sitl_default')
@@ -75,9 +106,14 @@ def launch_setup(context):
     gz_server = ExecuteProcess(
         cmd=['gz', 'sim', '-r', '-s', '-v', '2', world],
         output='screen', name='gz_server')
+    # Gazebo Fortress and Harmonic GUIs share one Qt QML disk cache
+    # (~/.cache/Gazebo/Gazebo GUI/qmlcache) under the same qrc:/qml/Main.qml
+    # key. Where both are installed (common on Ubuntu 22.04 / Humble) Harmonic
+    # can load Fortress's compiled Main.qml and segfault ("IgnSnackBar is not a
+    # type"). Compiling the QML fresh costs about a second at start-up.
     gz_gui = ExecuteProcess(
         cmd=['gz', 'sim', '-g', '-v', '1'],
-        env=desnapped_env(gz_env),
+        env=desnapped_env({**gz_env, 'QML_DISABLE_DISK_CACHE': '1'}),
         output='screen', name='gz_gui',
         condition=IfCondition(LaunchConfiguration('gui')))
 
@@ -155,38 +191,29 @@ def launch_setup(context):
         parameters=[{'city_map': os.path.join(share, 'config', 'city_map.yaml')}],
         output='screen')
 
+    # The follow stack: the same launch file and nodes as on the drone.
     # perception:=false flies on simulator ground truth (for testing planning).
     use_perception = LaunchConfiguration('perception').perform(context).lower() == 'true'
-    venv_python = os.path.expanduser('~/.venvs/follow_perception/bin/python')
-    if use_perception and not os.path.isfile(venv_python):
-        raise RuntimeError('perception environment missing: run tools/setup_perception.sh '
-                           '(or launch with perception:=false)')
-    perception = ExecuteProcess(
-        cmd=[venv_python, '-m', 'follow_perception.perception_node'],
-        output='screen', name='perception',
-        condition=IfCondition(LaunchConfiguration('perception')))
-
-    dashboard = Node(
-        package='follow_dashboard', executable='dashboard_node', name='dashboard_node',
-        parameters=[{'port': int(LaunchConfiguration('dashboard_port').perform(context)),
-                     'city_map': os.path.join(share, 'config', 'city_map.yaml'),
-                     'image_topic': '/perception/debug_image' if use_perception else '/follow/tracking_cam/image'}],
-        output='screen', condition=IfCondition(LaunchConfiguration('dashboard')))
-
-    mission = Node(
-        package='follow_mission', executable='mission_manager', name='mission_manager',
-        parameters=[{'home_n': city['pad']['y'], 'home_e': city['pad']['x'],
-                     'city_map': os.path.join(share, 'config', 'city_map.yaml'),
-                     'target_topic': '/target/estimate' if use_perception else '/target/ground_truth'}],
-        output='screen', condition=IfCondition(LaunchConfiguration('mission')))
-
-    control = Node(package='control_node', executable='control_node', output='screen')
-    command = Node(package='control_node', executable='command_node', output='screen')
+    core = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(get_package_share_directory('follow_bringup'), 'launch', 'core.launch.py')),
+        launch_arguments={
+            'params_file': os.path.join(get_package_share_directory('follow_bringup'), 'config', 'sim.yaml'),
+            'perception': LaunchConfiguration('perception').perform(context),
+            'mission': LaunchConfiguration('mission').perform(context),
+            'dashboard': LaunchConfiguration('dashboard').perform(context),
+            'dashboard_port': LaunchConfiguration('dashboard_port').perform(context),
+            'city_map': os.path.join(share, 'config', 'city_map.yaml'),
+            'camera_image': '/follow/tracking_cam/image',
+        }.items(),
+        condition=IfCondition(LaunchConfiguration('core')))
 
     ws_setup = os.path.join(os.path.dirname(get_package_prefix(PKG)), 'setup.bash')
+    # Whichever ROS this was launched from: humble on Ubuntu 22.04, jazzy on 24.04.
+    ros_setup = f"/opt/ros/{os.environ.get('ROS_DISTRO', 'jazzy')}/setup.bash"
     teleop = ExecuteProcess(
         cmd=['gnome-terminal', '--title=Target human teleop', '--', 'bash', '-c',
-             f'source /opt/ros/jazzy/setup.bash; source {ws_setup}; '
+             f'source {ros_setup}; source {ws_setup}; '
              'ros2 run follow_sim human_teleop'],
         env=desnapped_env({}),
         name='teleop_terminal',
@@ -201,7 +228,7 @@ def launch_setup(context):
         condition=IfCondition(LaunchConfiguration('camera')))
 
     # Live depth camera in RViz: the image (near is dark, far is bright, up to
-    # the 19 m range) and a 3D point cloud built from it.
+    # the 12 m clip) and a 3D point cloud built from it.
     depth_cloud = Node(
         package=PKG, executable='depth_cloud', name='depth_cloud', output='screen',
         condition=IfCondition(LaunchConfiguration('rviz')))
@@ -222,7 +249,7 @@ def launch_setup(context):
         # PX4 polls for the world itself; the delay just keeps logs readable.
         TimerAction(period=3.0, actions=[px4]),
         TimerAction(period=6.0, actions=[px4_params]),
-        TimerAction(period=5.0, actions=[control, command, perception, mission, dashboard, teleop, camera_view, depth_cloud, depth_view, qgc]),
+        TimerAction(period=5.0, actions=[core, teleop, camera_view, depth_cloud, depth_view, qgc]),
     ]
 
 
@@ -242,6 +269,8 @@ def generate_launch_description():
                               description='Open a live view of the drone camera'),
         DeclareLaunchArgument('rviz', default_value='true',
                               description='Show the live depth image and 3D point cloud in RViz'),
+        DeclareLaunchArgument('core', default_value='true',
+                              description='Start the follow stack (follow_bringup core.launch.py)'),
         DeclareLaunchArgument('px4_dir', default_value='~/PX4-Autopilot'),
         OpaqueFunction(function=launch_setup),
     ])

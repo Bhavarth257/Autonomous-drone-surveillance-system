@@ -223,14 +223,18 @@ TEST(Standoff, PersonHuggingWallInsideMargin) {
   EXPECT_GT(p.y, 134.0);  // out on the open east side
 }
 
+namespace {
+const Intrinsics kDepthK = Intrinsics::from_hfov(640, 480, 1.274);
+CameraPose level_camera(const std::array<float, 4> &q, const Vec3 &pos) { return {pos, q}; }
+}  // namespace
+
 TEST(DepthMapper, WallAheadBecomesObstacle) {
   OccupancyMap map = make_map();
-  DepthCamera cam;
-  std::vector<float> depth(size_t(cam.width) * cam.height, 10.0f);  // flat wall 10 m ahead
+  std::vector<float> depth(size_t(kDepthK.width) * kDepthK.height, 10.0f);  // flat wall 10 m ahead
   const std::array<float, 4> level_north{1, 0, 0, 0};
   DepthMapperConfig cfg;
   cfg.lifetime = 10.0;
-  const size_t hits = integrate_depth(map, depth.data(), cam, level_north, {0, 0, -5}, 0.0, cfg);
+  const size_t hits = integrate_depth(map, depth.data(), kDepthK, level_camera(level_north, {0, 0, -5}), 0.0, cfg);
   EXPECT_GT(hits, 10u);
   EXPECT_FALSE(map.is_free({10, 0, -5}, 1.0));  // wall
   EXPECT_FALSE(map.is_free({8, 0, -5}, 1.0));   // inside the 3 m inflation
@@ -241,22 +245,43 @@ TEST(DepthMapper, WallAheadBecomesObstacle) {
 TEST(DepthMapper, SkipsKnownBuildings) {
   OccupancyMap map = make_map();
   map.add_building({10, 30, -30, 30, 20}, 4.0, 3.0);  // known wall face at n = 10
-  DepthCamera cam;
-  std::vector<float> depth(size_t(cam.width) * cam.height, 10.0f);
+  std::vector<float> depth(size_t(kDepthK.width) * kDepthK.height, 10.0f);
   const std::array<float, 4> level_north{1, 0, 0, 0};
-  EXPECT_EQ(integrate_depth(map, depth.data(), cam, level_north, {0, 0, -5}, 0.0, {}), 0u);
+  EXPECT_EQ(integrate_depth(map, depth.data(), kDepthK, level_camera(level_north, {0, 0, -5}), 0.0, {}), 0u);
   EXPECT_TRUE(map.is_free({4, 0, -5}, 1.0));  // street in front not narrowed
 }
 
-TEST(DepthMapper, YawedVehicleMapsInWorldFrame) {
+TEST(DepthMapper, YawedCameraMapsInWorldFrame) {
   OccupancyMap map = make_map();
-  DepthCamera cam;
-  std::vector<float> depth(size_t(cam.width) * cam.height, 10.0f);
+  std::vector<float> depth(size_t(kDepthK.width) * kDepthK.height, 10.0f);
   const double h = M_PI / 4;  // heading east: q = [cos(h), 0, 0, sin(h)] for yaw pi/2
   const std::array<float, 4> east{float(std::cos(h)), 0, 0, float(std::sin(h))};
-  integrate_depth(map, depth.data(), cam, east, {0, 0, -5}, 0.0, {});
+  integrate_depth(map, depth.data(), kDepthK, level_camera(east, {0, 0, -5}), 0.0, {});
   EXPECT_FALSE(map.is_free({0, 10, -5}, 1.0));
   EXPECT_TRUE(map.is_free({10, 0, -5}, 1.0));
+}
+
+TEST(DepthMapper, ReturnsBeyondMaxRangeAreIgnored) {
+  OccupancyMap map = make_map();
+  std::vector<float> depth(size_t(kDepthK.width) * kDepthK.height, 15.0f);
+  DepthMapperConfig cfg;
+  cfg.max_range = 10.0;
+  EXPECT_EQ(integrate_depth(map, depth.data(), kDepthK, level_camera({1, 0, 0, 0}, {0, 0, -5}), 0.0, cfg), 0u);
+}
+
+TEST(DepthMapper, CameraLookingDownSeesOnlyGround) {
+  // Gimbal pitched 40 deg down at 5 m: every return is the ground, below min_alt.
+  OccupancyMap map = make_map();
+  const double p = -40.0 * M_PI / 180.0 / 2.0;
+  const std::array<float, 4> down{float(std::cos(p)), 0, float(std::sin(p)), 0};
+  std::vector<float> depth(size_t(kDepthK.width) * kDepthK.height);
+  for (int v = 0; v < kDepthK.height; ++v)
+    for (int u = 0; u < kDepthK.width; ++u) {
+      // depth along the optical axis to the plane z = 0 from 5 m up
+      const Vec3 ray = rotate(down, {1.0, (u - kDepthK.cx) / kDepthK.fx, (v - kDepthK.cy) / kDepthK.fy});
+      depth[size_t(v) * kDepthK.width + u] = ray.z > 0.01 ? float(5.0 / ray.z) : NAN;
+    }
+  EXPECT_EQ(integrate_depth(map, depth.data(), kDepthK, level_camera(down, {0, 0, -5}), 0.0, {}), 0u);
 }
 
 TEST(PathFollower, CarrotLeadsAndBrakesAtEnd) {

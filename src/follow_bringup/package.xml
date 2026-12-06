@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>follow_bringup</name>
+  <version>0.1.0</version>
+  <description>Launch files and parameters for the human-follow drone: the core stack, and its bring-up on the real drone (Pixhawk + Jetson + RealSense)</description>
+  <maintainer email="bhavarthkokane257@gmail.com">bhavarth</maintainer>
+  <license>BSD-3-Clause</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>control_node</exec_depend>
+  <exec_depend>follow_mission</exec_depend>
+  <exec_depend>follow_dashboard</exec_depend>
+  <!-- Also used, not declared so the workspace builds without them:
+       follow_perception (run from its own Python environment) and, on the
+       drone only, realsense2_camera and the MicroXRCEAgent executable. -->
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

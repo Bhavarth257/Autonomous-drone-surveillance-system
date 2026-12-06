@@ -49,3 +49,9 @@ def test_obstacle_count_is_limited():
     assert obstacle_count('count=500') == 10
     assert obstacle_count('count=-2') == 1
     assert obstacle_count('count=lots') == 1
+
+
+def test_no_map_gives_just_the_pad():
+    m = load_map('')
+    assert m['buildings'] == [] and m['origin'] is None
+    assert m['pad']['n'] == 0.0 and m['pad']['e'] == 0.0

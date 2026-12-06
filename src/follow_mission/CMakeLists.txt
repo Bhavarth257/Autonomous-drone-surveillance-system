@@ -35,6 +35,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_motion test/test_motion.cpp)
   target_include_directories(test_motion PRIVATE include)
+  ament_add_gtest(test_camera test/test_camera.cpp)
+  target_link_libraries(test_camera follow_planning)
   ament_add_gtest(test_planning test/test_planning.cpp)
   target_link_libraries(test_planning follow_planning)
   target_compile_definitions(test_planning PRIVATE
