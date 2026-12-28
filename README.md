@@ -41,6 +41,7 @@ It is tested in simulation. The same stack, with the same launch file and nodes,
 - PX4-Autopilot v1.17 at `~/PX4-Autopilot`, built with `make px4_sitl`
 - `MicroXRCEAgent` on the `PATH`
 - Perception environment (PyTorch and YOLO, about 6 GB): `tools/setup_perception.sh`
+- Optional, for voice commands: `pip3 install --user vosk` and the small English model (68 MB) unzipped to `~/.local/share/vosk/vosk-model-small-en-us-0.15` (from https://alphacephei.com/vosk/models). Without it the dashboard works as before, and the Voice chip says the model is missing
 
 ### Build and run
 
@@ -103,13 +104,37 @@ Add obstacle      drop one random obstacle into the simulation, without telling 
 Add 5             the same, five at once (the obstacle buttons appear only in simulation)
 Clear obstacles   remove them; the drone forgets what it saw within 30 s
 Follow view       zoom the map onto the drone
+Save map          download the satellite map around the drone, or around a pasted
+                  "lat, lon" (500 m, 1 km or 2 km), for use without internet
 ```
+
+The map is satellite imagery (Esri World Imagery, no key needed) under the drone, home, the person's GPS, the people the camera sees, the planned route and what the depth camera has found. Tiles come through the dashboard, which keeps every tile it has shown in `~/.cache/follow_dashboard/tiles`, so an area seen once also shows without internet. Before a field test, paste the site's coordinates (Google Maps copies them as `18.5204, 73.8567`) and press **Save map for offline** while you still have internet: 1 km around a point is at most about 650 tiles and 15 MB (fewer nearer the equator). Fetching tiles tells Esri which area you are looking at.
 
 Under the buttons, a health strip shows each link at a glance: PX4 (rate, flight mode, armed, failsafe), the mission controller, camera and detector rates, the depth camera, the person's GPS and the camera lock. The event log records state changes, operator commands, lock changes, links lost and restored, and warnings from the stack's nodes.
 
 Add obstacles after Go to put them on the drone's route. Before Go there is no route yet, so they land almost at random.
 
 The dashboard binds to localhost only and has no login.
+
+### Voice commands
+
+Hold **Hold to talk** (or the V key), speak, and let go. Speech is recognised on the laptop by Vosk, offline, against a fixed list of command words, so random speech is ignored rather than guessed at. The first press asks for microphone access, which browsers allow only on `http://localhost`. The box next to the button takes the same commands typed.
+
+```text
+take off [to 10 metres]     take off and hover (default height: takeoff_alt_m)  needs "confirm"
+land                        land where it is                                    needs "confirm"
+start [the mission]         take off and go to the person                       needs "confirm"
+go to 20 metres             fly to that height
+climb 5 / go down 5         up or down by that much
+turn right 90 / turn around turn on the spot (left, right, around)
+move forward 10             fly 10 m forward, back, left or right of the current heading
+hold / resume               stop where it is / carry on
+follow                      hand back to the mission: go after the person
+return / go home            fly home and land
+confirm / cancel            answer a command that needs confirming (within 10 s)
+```
+
+Any movement command (height, climb, turn, move) stops the mission and puts the drone in `MANUAL`: it hovers and does only what it is told until **follow**. Moves go through the planner and the depth camera like any other flight, and a height change into an obstacle, below 2 m or above 50 m is refused (`manual_min_alt_m`, `manual_max_alt_m`; one move is at most `manual_max_move_m`, 50 m). Low battery still sends it home.
 
 Without the dashboard:
 
@@ -118,6 +143,7 @@ ros2 service call /mission/start std_srvs/srv/Trigger
 ros2 service call /mission/return std_srvs/srv/Trigger
 ros2 service call /mission/hold std_srvs/srv/SetBool "{data: true}"     # false resumes
 ros2 service call /mission/land std_srvs/srv/Trigger
+ros2 service call /mission/manual follow_msgs/srv/ManualCommand "{command: 4, value: 90.0}"   # turn right 90; see the .srv
 ros2 service call /perception/select_target follow_msgs/srv/SelectTarget "{track_id: 3}"   # -1: back to GPS
 ros2 param set /mission_manager follow_distance_m 8.0
 ros2 topic echo /mission/state --field state_name
@@ -249,6 +275,10 @@ Simulation only
 Services
   /mission/start                  start a mission (Trigger)
   /mission/return                 come home and land (Trigger)
+  /mission/hold                   stop where it is / resume (SetBool)
+  /mission/land                   land where it is (Trigger)
+  /mission/manual                 operator commands: take off, height, climb, turn, move, follow (ManualCommand)
+  /perception/select_target       follow a chosen track, or -1 for the GPS match (SelectTarget)
   /sim/obstacles/add              add one random obstacle (Trigger)
   /sim/obstacles/clear            remove all of them (Trigger)
 ```
@@ -276,9 +306,12 @@ stateDiagram-v2
     SEARCH --> TRANSIT: found
     RETURN --> LANDING: over the pad
     LANDING --> IDLE: landed and disarmed
+    IDLE --> TAKEOFF: take off (voice)
+    TAKEOFF --> MANUAL: at height, from voice
+    MANUAL --> TRANSIT: follow
 ```
 
-Return home, or a battery at 30 %, moves any flying stage to `RETURN`. If PX4 leaves offboard mode, the mission goes straight to `IDLE` and does not fight the autopilot.
+A voice movement command moves any following stage to `MANUAL` (not drawn). Return home, or a battery at 30 %, moves any flying stage to `RETURN`. If PX4 leaves offboard mode, the mission goes straight to `IDLE` and does not fight the autopilot.
 
 `TRANSIT` only needs GPS. `FOLLOW` and `ORBIT` need the camera, so the drone never settles on someone it has not confirmed.
 

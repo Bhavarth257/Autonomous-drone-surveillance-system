@@ -77,6 +77,36 @@
   #land { background: var(--critical); border-color: var(--critical); color: #fff; }
   #land.confirm { outline: 3px solid var(--critical); outline-offset: 2px; }
 
+  /* ------------------------------------------------------------- voice bar */
+  #voicebar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  #talk {
+    display: inline-flex; align-items: center; gap: var(--space-2); user-select: none; touch-action: none;
+    border-color: var(--drone); color: var(--drone);
+  }
+  #talk .mic { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+  #talk.on { background: var(--critical); border-color: var(--critical); color: #fff; }
+  #talk.on .mic { animation: pulse 0.8s infinite alternate; }
+  @keyframes pulse { from { opacity: 1; } to { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { #talk.on .mic { animation: none; } }
+  kbd { font: inherit; font-size: .75rem; padding: 0 4px; border: 1px solid var(--axis); border-radius: 3px; }
+  #voice-text { flex: 1 1 16rem; min-width: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+  #voice-text b { color: var(--ink); }
+  #voice-text.error b { color: var(--critical); }
+  #confirm-box {
+    display: none; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+    border-radius: var(--radius); background: var(--warning-bg); border: 1px solid var(--warning);
+  }
+  #confirm-box.on { display: inline-flex; }
+  #confirm-yes { background: var(--warning); border-color: var(--warning); color: #111; }
+  #say-form { display: flex; gap: var(--space-1); }
+  #say-input {
+    width: 15rem; font: inherit; padding: var(--space-1) var(--space-2); border-radius: var(--radius);
+    border: 1px solid var(--axis); background: var(--surface); color: var(--ink);
+  }
+
   /* ----------------------------------------------------------- health strip */
   #health {
     display: flex; flex-wrap: wrap; gap: var(--space-2);
@@ -112,8 +142,30 @@
   .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); }
   .hint { color: var(--muted); font-size: .8125rem; font-weight: 400; }
 
-  #map-svg { display: block; width: 100%; height: min(62vh, 600px); }
+  .map-box { position: relative; }
+  /* Satellite imagery underneath: light symbols and text with a dark halo, in either theme. */
+  #map-svg {
+    display: block; width: 100%; height: min(62vh, 600px); background: #1d201b; border-radius: var(--radius);
+    --ink: #fbfbf8; --ink-2: #ecebe4; --surface: #ffffff;
+  }
+  #map-svg text { paint-order: stroke; stroke: rgba(0,0,0,.8); stroke-width: .28em; stroke-linejoin: round; }
+  #map-tiles { filter: brightness(.82); }
   #map-svg .pickable { cursor: pointer; }
+  #map-credit {
+    position: absolute; right: 4px; bottom: 4px; padding: 0 4px; border-radius: 2px;
+    background: rgba(0,0,0,.55); color: #ddd; font-size: .6875rem;
+  }
+  #tile-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  #tile-form { display: flex; gap: var(--space-1); }
+  #tile-form input, #tile-form select {
+    font: inherit; font-size: .8125rem; padding: 2px var(--space-2); border-radius: var(--radius);
+    border: 1px solid var(--axis); background: var(--surface); color: var(--ink);
+  }
+  #tile-where { width: 15rem; }
+  .hint.warn-text { color: var(--warning); }
   .legend {
     display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin-top: var(--space-2);
     color: var(--ink-2); font-size: .8125rem;
@@ -222,6 +274,14 @@
   </div>
 </header>
 
+<div id="voicebar" aria-label="Voice commands">
+  <button id="talk" title="Hold while you speak (or hold the V key). Try: take off to ten, go to twenty metres, turn right ninety, move forward five, hold, follow, return home, land"><span class="mic" aria-hidden="true"></span><span id="talk-label">Hold to talk</span> <kbd>V</kbd></button>
+  <span id="voice-text" role="status" aria-live="polite">Voice: say <b>take off to ten</b>, <b>go to twenty metres</b>, <b>turn right ninety</b>, <b>move forward five</b>, <b>hold</b>, <b>follow</b>, <b>return home</b>, <b>land</b></span>
+  <span id="confirm-box" role="alert"><span id="confirm-text"></span>
+    <button id="confirm-yes" class="small">Confirm</button><button id="confirm-no" class="small">Cancel</button></span>
+  <form id="say-form" autocomplete="off"><input id="say-input" type="text" maxlength="200" placeholder="or type a command" aria-label="Type a command"><button class="small" type="submit">Send</button></form>
+</div>
+
 <div id="health" aria-label="System health"></div>
 
 <main>
@@ -238,7 +298,20 @@
           <button id="zoom" class="small" aria-pressed="false">Follow view</button>
         </div>
       </div>
-      <svg id="map-svg" role="img" aria-label="Top-down map of the buildings, the drone, its route and the people the camera can see. North is up."></svg>
+      <div class="map-box">
+        <svg id="map-svg" role="img" aria-label="Satellite map with the drone, its route, home and the people the camera can see. North is up."></svg>
+        <span id="map-credit">Imagery © Esri, Maxar, Earthstar Geographics</span>
+      </div>
+      <div id="tile-bar">
+        <span id="tile-status" class="hint">Satellite map: waiting for the drone's GPS</span>
+        <form id="tile-form" autocomplete="off" title="Downloads the satellite map around a place now, so it shows in the field without internet.">
+          <input id="tile-where" type="text" maxlength="60" placeholder="drone position, or paste lat, lon" aria-label="Centre of the area to save, as latitude, longitude. Empty: the drone's position.">
+          <select id="tile-radius" aria-label="How far around it">
+            <option value="500">500 m</option><option value="1000" selected>1 km</option><option value="2000">2 km</option>
+          </select>
+          <button class="small" type="submit">Save map for offline</button>
+        </form>
+      </div>
       <div class="legend">
         <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 5 5 0 2-5 5Z" fill="var(--drone)"/></svg>Drone</span>
         <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 6 0 0 6-6 0Z" fill="var(--target)"/></svg>Target</span>
@@ -247,7 +320,6 @@
         <span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M0 6H12" stroke="var(--drone)" stroke-width="2" stroke-dasharray="3 2"/></svg>Planned route</span>
         <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4.5" fill="none" stroke="var(--obstacle)" stroke-width="2"/></svg>Added obstacle</span>
         <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><rect x="-4" y="-4" width="8" height="8" fill="var(--sensed)"/></svg>Seen by depth camera</span>
-        <span><svg viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" fill="var(--building)"/></svg>Building (height)</span>
         <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><rect x="-5" y="-5" width="10" height="10" fill="none" stroke="var(--ink-2)" stroke-width="1.5"/></svg>Home pad</span>
       </div>
     </section>
@@ -359,9 +431,9 @@ const PERCEPTION_MIN_HZ = 6;
 const STAGE_STATUS = {
   IDLE: 'muted', TAKEOFF: 'drone', TRANSIT: 'drone', ACQUIRE: 'warning',
   FOLLOW: 'good', ORBIT: 'good', LOST: 'serious', SEARCH: 'serious',
-  RETURN: 'drone', LANDING: 'drone',
+  RETURN: 'drone', LANDING: 'drone', MANUAL: 'warning',
 };
-const AIRBORNE = ['TRANSIT', 'ACQUIRE', 'FOLLOW', 'ORBIT', 'LOST', 'SEARCH', 'RETURN'];
+const AIRBORNE = ['TRANSIT', 'ACQUIRE', 'FOLLOW', 'ORBIT', 'LOST', 'SEARCH', 'RETURN', 'MANUAL'];
 const FLYING = ['TAKEOFF', ...AIRBORNE];
 
 let S = {};          // latest snapshot
@@ -432,25 +504,108 @@ map.svg.addEventListener('click', e => {
 
 function drawBase(m) {
   map.base = m;
-  let n0 = 0, n1 = 0, e0 = 0, e1 = 0;
-  for (const b of m.buildings) {
-    n0 = Math.min(n0, b.n0); n1 = Math.max(n1, b.n1);
-    e0 = Math.min(e0, b.e0); e1 = Math.max(e1, b.e1);
-  }
-  map.bounds = { n0: n0 - 25, n1: n1 + 25, e0: e0 - 25, e1: e1 + 45 };
-  const g = el('g', {}, map.svg);
-  map.labels = g;
-  for (const b of m.buildings) {
-    el('rect', { x: b.e0, y: -b.n1, width: b.e1 - b.e0, height: b.n1 - b.n0, fill: 'var(--building)', rx: 0.5 }, g);
-    const t = el('text', {
-      x: (b.e0 + b.e1) / 2, y: -(b.n0 + b.n1) / 2, 'text-anchor': 'middle', 'dominant-baseline': 'middle',
-      fill: 'var(--building-text)',
-    }, g);
-    t.textContent = b.h + ' m';
-  }
+  // A real map: the view starts around home and grows to keep the drone and people in it.
+  map.bounds = { n0: -60, n1: 60, e0: -80, e1: 80 };
+  map.tiles = el('g', { id: 'map-tiles' }, map.svg);
+  map.labels = el('g', {}, map.svg);
   map.layer = el('g', {}, map.svg);
   fitMap();
 }
+
+// ---- satellite tiles (Web Mercator), placed in the map's north/east metres
+const TILE_MAX_Z = 18, TILE_LIMIT = 80;
+const WGS84_A = 6378137, WGS84_E2 = 6.69437999014e-3;
+map.tileEls = new Map();   // 'z/x/y' -> <image>
+
+// Metres per degree at the origin: the same flat-earth frame the server uses (gps_to_ned).
+function metresPerDeg(lat0) {
+  const p = lat0 * Math.PI / 180, w = Math.sqrt(1 - WGS84_E2 * Math.sin(p) ** 2);
+  return { n: Math.PI / 180 * WGS84_A * (1 - WGS84_E2) / w ** 3, e: Math.PI / 180 * WGS84_A / w * Math.cos(p) };
+}
+const tileLon = (x, z) => x / 2 ** z * 360 - 180;
+const tileLat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) * 180 / Math.PI;
+function tileXY(lat, lon, z) {
+  const n = 2 ** z, r = Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180;
+  const clamp = v => Math.min(n - 1, Math.max(0, Math.floor(v)));
+  return [clamp((lon + 180) / 360 * n), clamp((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * n)];
+}
+
+function drawTiles(origin) {
+  const shown = map.tileEls;
+  if (!origin) { map.tiles.replaceChildren(); shown.clear(); return; }
+  const r = map.svg.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  // What is on screen (the viewBox is letterboxed into the element), in metres.
+  const v = map.view;
+  const mpp = Math.max(v.width / r.width, v.height / r.height);
+  const cn = v.n1 - v.height / 2, ce = v.e0 + v.width / 2;
+  const hn = r.height * mpp / 2, he = r.width * mpp / 2;
+  const m = metresPerDeg(origin.lat);
+  const lat = n => origin.lat + n / m.n, lon = e => origin.lon + e / m.e;
+  // Sharpest zoom whose pixels are no bigger than the screen's.
+  let z = Math.ceil(Math.log2(156543.03 * Math.cos(origin.lat * Math.PI / 180) / mpp));
+  z = Math.max(3, Math.min(TILE_MAX_Z, z));
+  let x0, y0, x1, y1;
+  for (;; z--) {
+    [x0, y0] = tileXY(lat(cn + hn), lon(ce - he), z);
+    [x1, y1] = tileXY(lat(cn - hn), lon(ce + he), z);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) <= TILE_LIMIT || z <= 3) break;
+  }
+  const want = new Set();
+  const pad = mpp * 0.6;   // a little overlap hides hairline seams between tiles
+  for (let x = x0; x <= x1; x++) {
+    for (let y = y0; y <= y1; y++) {
+      const key = `${z}/${x}/${y}`;
+      want.add(key);
+      if (shown.has(key)) continue;
+      const w = (tileLon(x, z) - origin.lon) * m.e, e = (tileLon(x + 1, z) - origin.lon) * m.e;
+      const n = (tileLat(y, z) - origin.lat) * m.n, s = (tileLat(y + 1, z) - origin.lat) * m.n;
+      const img = el('image', { href: `/tiles/${key}.jpg`, x: w, y: -n, width: e - w + pad, height: n - s + pad, preserveAspectRatio: 'none' }, map.tiles);
+      // Not there (offline, nothing saved): try again in a while.
+      img.addEventListener('error', () => setTimeout(() => {
+        if (shown.get(key) === img) { img.remove(); shown.delete(key); }
+      }, 30000));
+      shown.set(key, img);
+    }
+  }
+  for (const [key, img] of shown) {
+    if (want.has(key)) continue;
+    shown.delete(key);
+    // Another zoom: leave it under the new tiles until they have had time to load.
+    if (Number(key.split('/')[0]) === z) img.remove();
+    else setTimeout(() => { if (!shown.has(key)) img.remove(); }, 1500);
+  }
+}
+
+function drawTileStatus(s) {
+  const t = s.tiles;
+  if (!t) return;
+  const parts = [s.origin ? 'Satellite map' : "Satellite map: waiting for the drone's GPS",
+                 `${t.saved.toLocaleString()} tiles saved on this laptop`];
+  if (!t.online) parts.push('no internet: saved tiles only');
+  if (t.job.running) parts.push(`saving area ${t.job.done} / ${t.job.total}`);
+  else if (t.job.message) parts.push(t.job.message);
+  $('tile-status').textContent = parts.join(' · ');
+  $('tile-status').className = t.online ? 'hint' : 'hint warn-text';
+  $('map-credit').textContent = t.attribution;
+}
+
+$('tile-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('tile-where').value.trim();
+  let q = `radius=${$('tile-radius').value}`;
+  if (text) {
+    // As Google Maps copies it: "18.5204, 73.8567"
+    const m = text.match(/^(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)$/);
+    if (!m) {
+      $('action-msg').textContent = 'Write the place as latitude, longitude in degrees, e.g. 18.5204, 73.8567';
+      $('action-msg').className = 'error';
+      return;
+    }
+    q += `&lat=${m[1]}&lon=${m[2]}`;
+  }
+  command(`/api/tiles/save?${q}`, 'Saving the map');
+});
 
 // `k` keeps symbols and text the same size on screen at any zoom.
 function setView(e0, n1, width, height) {
@@ -550,10 +705,12 @@ function drawMap(s) {
   // Scale bar and north, bottom-left of the current view
   const w = map.view;
   const x = w.e0 + 6 * k, y = -w.n1 + w.height - 6 * k;
-  const bar = map.zoom ? 10 : 20;
+  const bar = [5, 10, 20, 50, 100, 200, 500, 1000, 2000].find(b => b >= w.width / 6) || 5000;
   el('path', { d: `M${x} ${y}h${bar}`, stroke: 'var(--ink-2)', 'stroke-width': 0.8 * k }, g);
-  text(x + bar / 2, y - 2.5 * k, `${bar} m`, 4.5, { 'text-anchor': 'middle', fill: 'var(--ink-2)' });
+  text(x + bar / 2, y - 2.5 * k, bar >= 1000 ? `${bar / 1000} km` : `${bar} m`, 4.5, { 'text-anchor': 'middle', fill: 'var(--ink-2)' });
   text(x + bar + 10 * k, y, '\u2191 N', 5, { 'font-weight': 700, fill: 'var(--ink-2)' });
+  // Last: drawing the people and the drone above may have grown the view.
+  drawTiles(s.origin);
 }
 
 // ---------------------------------------------------------------- camera
@@ -662,6 +819,7 @@ function drawHealth(s) {
   const r = s.rate || {};
   const m = fresh(s, 'mission') ? s.mission : null;
   const flying = m && FLYING.includes(m.state);
+  const following = flying && m.state !== 'MANUAL';  // MANUAL flies without the person
   const chips = [];
 
   if (!connected) chips.push(chip('Dashboard', 'reconnecting', 'bad'));
@@ -686,10 +844,11 @@ function drawHealth(s) {
                                : chip('Depth', 'blind', flying ? 'bad' : 'warn', 'No depth frame placed for over 1 s: below rooftops the drone holds, and Go is refused'));
   // Target
   if (fresh(s, 'gps', 3)) chips.push(chip("Person's GPS", `${fmt(s.age.gps, 0)} s`, 'ok'));
-  else chips.push(chip("Person's GPS", s.age && s.age.gps !== undefined ? `${Math.round(s.age.gps)} s old` : 'none', flying ? 'bad' : 'warn'));
+  else chips.push(chip("Person's GPS", s.age && s.age.gps !== undefined ? `${Math.round(s.age.gps)} s old` : 'none', following ? 'bad' : 'warn'));
   const t = fresh(s, 'tracks') ? s.tracks : null;
   if (m) chips.push(m.target_visual ? chip('Target', t && t.manual ? 'camera (your pick)' : 'camera locked', 'ok')
-                   : m.target_valid ? chip('Target', 'GPS only', 'warn') : chip('Target', 'unknown', flying ? 'bad' : 'warn'));
+                   : m.target_valid ? chip('Target', 'GPS only', 'warn') : chip('Target', 'unknown', following ? 'bad' : 'warn'));
+  if (s.voice && s.voice.status !== 'ready') chips.push(chip('Voice', s.voice.status, 'warn'));
   box.replaceChildren(...chips);
 }
 
@@ -869,6 +1028,123 @@ function appendLog(entries) {
   if (atTop) list.scrollTop = 0;
 }
 
+// ----------------------------------------------------------------- voice
+// Push-to-talk: the microphone is opened once (first press asks permission) and
+// only recorded while the button or the V key is held. 16 kHz mono 16-bit PCM
+// goes to the server, which recognises it offline.
+const voice = { ctx: null, stream: null, recording: false, chunks: [], busy: false, starting: null };
+const WORKLET = `class Capture extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor('capture', Capture);`;
+
+function voiceSay(text, error = false, heard = '') {
+  const box = $('voice-text');
+  box.className = error ? 'error' : '';
+  box.replaceChildren();
+  if (heard) box.append('Heard ', html('b', {}, `“${heard}”`), ' → ');
+  box.append(html('b', {}, text));
+}
+
+async function openMic() {
+  if (voice.ctx) return;
+  voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  voice.ctx = new AudioContext({ sampleRate: 16000 });
+  await voice.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
+  const node = new AudioWorkletNode(voice.ctx, 'capture');
+  node.port.onmessage = e => { if (voice.recording) voice.chunks.push(e.data); };
+  voice.ctx.createMediaStreamSource(voice.stream).connect(node);
+  node.connect(voice.ctx.destination);  // keeps it running; it outputs silence
+}
+
+async function talkStart() {
+  if (voice.recording || voice.busy) return;
+  if (!window.isSecureContext || !navigator.mediaDevices) {
+    voiceSay('The microphone needs the page opened as http://localhost (use an SSH tunnel to the drone)', true);
+    return;
+  }
+  voice.recording = true;
+  voice.chunks = [];
+  $('talk').classList.add('on');
+  $('talk-label').textContent = 'Listening…';
+  try {
+    voice.starting = openMic();
+    await voice.starting;
+    await voice.ctx.resume();
+  } catch (e) {
+    voice.recording = false;
+    $('talk').classList.remove('on');
+    $('talk-label').textContent = 'Hold to talk';
+    voiceSay('No microphone: ' + (e.message || e.name), true);
+  }
+}
+
+async function talkStop() {
+  if (!voice.recording) return;
+  if (voice.starting) await voice.starting.catch(() => {});
+  await new Promise(r => setTimeout(r, 250));  // the end of the last word
+  voice.recording = false;
+  $('talk').classList.remove('on');
+  $('talk-label').textContent = 'Hold to talk';
+  const n = voice.chunks.reduce((a, c) => a + c.length, 0);
+  if (n < 16000 * 0.3) { voiceSay('Too short: hold the button while you speak', true); return; }
+  const pcm = new Int16Array(n);
+  let i = 0;
+  for (const c of voice.chunks) for (const v of c) pcm[i++] = Math.max(-1, Math.min(1, v)) * 0x7fff;
+  voice.busy = true;
+  voiceSay('Recognising…');
+  try {
+    const r = await fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm.buffer });
+    const b = await r.json();
+    voiceSay(b.message, !b.ok, b.heard);
+  } catch (e) {
+    voiceSay('Could not reach the dashboard server', true);
+  } finally {
+    voice.busy = false;
+  }
+}
+
+async function sayText(path, label) {
+  try {
+    const r = await fetch(path, { method: 'POST' });
+    const b = await r.json();
+    voiceSay(b.message, !b.ok, label);
+  } catch (e) {
+    voiceSay('Could not reach the dashboard server', true);
+  }
+}
+
+const talk = $('talk');
+const TALK_TITLE = talk.title;
+talk.addEventListener('pointerdown', e => { e.preventDefault(); talk.setPointerCapture(e.pointerId); talkStart(); });
+talk.addEventListener('pointerup', talkStop);
+talk.addEventListener('pointercancel', talkStop);
+talk.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); talkStart(); } });
+talk.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') talkStop(); });
+const typing = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement && document.activeElement.tagName);
+window.addEventListener('keydown', e => { if ((e.key === 'v' || e.key === 'V') && !e.repeat && !typing() && !e.ctrlKey && !e.metaKey && !e.altKey) talkStart(); });
+window.addEventListener('keyup', e => { if (e.key === 'v' || e.key === 'V') talkStop(); });
+window.addEventListener('blur', talkStop);  // a key released in another window never arrives
+
+$('say-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('say-input').value.trim();
+  if (!text) return;
+  $('say-input').value = '';
+  sayText('/api/say?text=' + encodeURIComponent(text), text);
+});
+$('confirm-yes').addEventListener('click', () => sayText('/api/voice/confirm', 'confirm'));
+$('confirm-no').addEventListener('click', () => sayText('/api/voice/cancel', 'cancel'));
+
+function drawVoice(s) {
+  const v = s.voice || {};
+  const on = !!v.pending;
+  $('confirm-box').classList.toggle('on', on);
+  if (on) $('confirm-text').textContent = `Confirm: ${v.pending}? (${Math.ceil(v.expires_in)} s)`;
+  talk.disabled = !!(v.status && v.status !== 'ready' && v.status !== 'loading');
+  talk.title = talk.disabled ? 'Voice is not available: ' + v.status : TALK_TITLE;
+}
+
 // ---------------------------------------------------------------- render
 function render(s) {
   S = s;
@@ -876,6 +1152,7 @@ function render(s) {
   $('sim-tools').hidden = !s.obstacles;  // only the simulator publishes /sim/obstacles
   appendLog(s.log);
   drawHeader(s);
+  drawVoice(s);
   drawHealth(s);
   drawBanner(s);
   drawCamera(s);
@@ -883,6 +1160,7 @@ function render(s) {
   drawSettings(s);
   drawPeople(s);
   drawMap(s);
+  drawTileStatus(s);
   pushDistance(s);
   drawChart();
 }

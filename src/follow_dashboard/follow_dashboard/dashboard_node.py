@@ -9,7 +9,8 @@ Jetson. Binds to 127.0.0.1 by default: the page flies a drone, and there is
 no login.
 
   GET  /              the page
-  GET  /api/map       building footprints (city_map, if given) and pad (NED)
+  GET  /api/map       pad size (and, in simulation, the city_map buildings, not drawn)
+  GET  /tiles/z/x/y.jpg   satellite map tile, from the disk cache or downloaded once (tiles.py)
   GET  /api/events    live state, health and the event log, Server-Sent Events, 5 Hz
   GET  /camera.mjpg   camera feed (only encoded while someone is watching)
   POST /api/start     /mission/start
@@ -20,6 +21,14 @@ no login.
   POST /api/settings?follow_distance=M&follow_alt=M   mission_manager parameters
   POST /api/obstacles/add?count=N     add random obstacles (simulation only)
   POST /api/obstacles/clear           remove them
+  POST /api/tiles/save?radius=M[&lat=..&lon=..]   keep the map around a place (default:
+                                      the drone) on disk, for the field without internet
+  POST /api/voice     a spoken command: body is 16 kHz mono 16-bit PCM (push-to-talk)
+  POST /api/say?text=...              the same, typed
+  POST /api/voice/confirm, /api/voice/cancel   answer a command waiting for "confirm"
+
+Voice commands (voice_commands.py) are recognised offline (speech.py, Vosk).
+Take off, land and start wait for "confirm"; the rest run at once.
 """
 import collections
 import json
@@ -49,7 +58,10 @@ from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 
 from follow_msgs.msg import MissionState, TrackArray
-from follow_msgs.srv import SelectTarget
+from follow_dashboard.speech import SAMPLE_RATE, SpeechRecognizer
+from follow_dashboard.tiles import TileCache, parse_tile_path
+from follow_dashboard.voice_commands import VOCABULARY, parse
+from follow_msgs.srv import ManualCommand, SelectTarget
 
 EVENT_PERIOD_S = 0.2
 CAMERA_MAX_FPS = 10.0
@@ -57,6 +69,9 @@ JPEG_QUALITY = 70
 SERVICE_TIMEOUT_S = 5.0
 PX4_ARMED = VehicleStatus.ARMING_STATE_ARMED
 MAX_OBSTACLES_PER_CLICK = 10
+MAX_BODY_BYTES = 30 * SAMPLE_RATE * 2   # 30 s of speech
+CONFIRM_WINDOW_S = 10.0
+MANUAL = ManualCommand.Request
 WGS84_A = 6378137.0
 WGS84_E2 = 6.69437999014e-3
 RATE_WINDOW_S = 2.0
@@ -109,6 +124,16 @@ def gps_to_ned(lat, lon, origin):
     north = math.radians(lat - origin['lat']) * WGS84_A * (1.0 - WGS84_E2) / w ** 3
     east = math.radians(lon - origin['lon']) * WGS84_A / w * math.cos(lat0)
     return north - origin['y'], east - origin['x']
+
+
+def ned_to_gps(north, east, origin):
+    """Inverse of gps_to_ned: (lat, lon) of a point in the map frame."""
+    lat0 = math.radians(origin['lat'])
+    w = math.sqrt(1.0 - WGS84_E2 * math.sin(lat0) ** 2)
+    north, east = north + origin['y'], east + origin['x']
+    lat = origin['lat'] + math.degrees(north * w ** 3 / (WGS84_A * (1.0 - WGS84_E2)))
+    lon = origin['lon'] + math.degrees(east * w / (WGS84_A * math.cos(lat0)))
+    return lat, lon
 
 
 def obstacle_count(query):
@@ -216,6 +241,8 @@ class DashboardNode(Node):
         self.map = load_map(p('city_map', '').value)
         # GPS -> map frame: PX4's local-frame origin once it has one, else the map's.
         self.px4_origin = None
+        # Satellite map tiles, kept on disk so the map also works without internet.
+        self.tiles = TileCache(p('tile_cache_dir', '~/.cache/follow_dashboard/tiles').value)
         image_topic = p('image_topic', '/perception/debug_image').value
         camera_info_topic = p('camera_info_topic', '/follow/tracking_cam/camera_info').value
         self.gimbal_yaw_in_vehicle_frame = p('gimbal_yaw_in_vehicle_frame', False).value
@@ -263,6 +290,13 @@ class DashboardNode(Node):
         self.params_cli = self.create_client(SetParametersAtomically, '/mission_manager/set_parameters_atomically')
         self.add_obstacle_cli = self.create_client(Trigger, '/sim/obstacles/add')
         self.clear_obstacles_cli = self.create_client(Trigger, '/sim/obstacles/clear')
+        self.manual_cli = self.create_client(ManualCommand, '/mission/manual')
+
+        self.speech = SpeechRecognizer(
+            p('voice_model_path', '~/.local/share/vosk/vosk-model-small-en-us-0.15').value, VOCABULARY)
+        threading.Thread(target=self.speech.load, daemon=True).start()  # ready before the first word
+        self.voice_lock = threading.Lock()
+        self.voice_pending = None   # (Command, monotonic expiry) waiting for "confirm"
 
         self.create_timer(1.0, self.watch_links)
         self.log.add('info', 'dashboard', 'Command center started')
@@ -434,8 +468,108 @@ class DashboardNode(Node):
             out['age'] = {k: round(now - t, 2) for k, t in self.times.items()}
             out['rate'] = {k: round(self.rates[k].rate(now), 1) for k in ('vehicle', 'camera', 'tracks', 'gimbal')}
         flying = self.armed_since is not None
+        out['origin'] = ({'lat': self.px4_origin['lat'], 'lon': self.px4_origin['lon']}
+                         if self.px4_origin else None)
+        out['tiles'] = self.tiles.status()
         out['flight'] = {'armed': flying, 'seconds': round(now - self.armed_since if flying else self.last_flight_s)}
+        pending = self.voice_pending
+        out['voice'] = {
+            'status': self.speech.status,
+            'pending': pending[0].describe() if pending and pending[1] > now else None,
+            'expires_in': round(pending[1] - now, 1) if pending and pending[1] > now else None,
+        }
         return out
+
+    # ----------------------------------------------------------------- voice
+    def mission_now(self):
+        with self.lock:
+            fresh = 'mission' in self.times and time.monotonic() - self.times['mission'] < 1.5
+            return self.state.get('mission') if fresh else None
+
+    def manual(self, command, value=0.0, direction=0.0):
+        req = ManualCommand.Request(command=command, value=float(value), direction_deg=float(direction))
+        res, err = self.call(self.manual_cli, req)
+        return (res.success, res.message) if res else (False, err)
+
+    def run_voice(self, cmd):
+        """Carry out a parsed command. Returns (ok, message)."""
+        a = cmd.action
+        m = self.mission_now()
+        if a == 'takeoff':
+            return self.manual(MANUAL.TAKEOFF, cmd.value)
+        if a == 'land':
+            return self.trigger(self.land_cli)
+        if a == 'start':
+            return self.trigger(self.start_cli)
+        if a == 'return':
+            return self.trigger(self.return_cli)
+        if a == 'hold':
+            return self.hold(True)
+        if a == 'altitude':
+            return self.manual(MANUAL.ALTITUDE, cmd.value)
+        if a == 'climb':
+            return self.manual(MANUAL.CLIMB, cmd.value)
+        if a == 'turn':
+            return self.manual(MANUAL.TURN, cmd.value)
+        if a == 'move':
+            return self.manual(MANUAL.MOVE, cmd.value, cmd.direction)
+        if a in ('resume', 'follow'):
+            if m and m['paused']:
+                ok, msg = self.hold(False)
+                if not ok or m['state'] != 'MANUAL' or a == 'resume':
+                    return ok, msg
+            if m and m['state'] == 'MANUAL':
+                return self.manual(MANUAL.FOLLOW)
+            return False, 'nothing to resume' if a == 'resume' else 'already following, or not flying'
+        return False, f'cannot do {a}'
+
+    def voice(self, heard):
+        """One utterance, spoken or typed. Returns (ok, message)."""
+        if not heard.strip():
+            return False, "Didn't catch that: hold the talk key while you speak"
+        cmd = parse(heard)
+        if cmd is None:
+            self.log.add('warn', 'voice', f'"{heard}": not a command')
+            return False, f'"{heard}" is not a command'
+        now = time.monotonic()
+        with self.voice_lock:
+            pending = self.voice_pending if self.voice_pending and self.voice_pending[1] > now else None
+            self.voice_pending = None
+            if cmd.action == 'cancel':
+                msg = f'Cancelled: {pending[0].describe()}' if pending else 'Nothing to cancel'
+                self.log.add('info', 'voice', msg)
+                return True, msg
+            if cmd.action == 'confirm':
+                if not pending:
+                    return False, 'Nothing to confirm'
+                cmd = pending[0]
+            elif cmd.confirm:
+                self.voice_pending = (cmd, now + CONFIRM_WINDOW_S)
+                msg = f'Say "confirm" to {cmd.describe()}'
+                self.log.add('info', 'voice', f'"{heard}": {msg}')
+                return True, msg
+        ok, msg = self.run_voice(cmd)
+        self.log.add('cmd' if ok else 'error', 'voice', f'"{heard}" → {cmd.describe()}: {msg}')
+        return ok, msg
+
+    def voice_route(self, path, query, body):
+        """POST /api/voice, /api/say, /api/voice/confirm|cancel. Returns (ok, message, heard)."""
+        if path == '/api/voice':
+            if len(body) < SAMPLE_RATE // 5:
+                return False, 'Too short: hold the talk key while you speak', ''
+            try:
+                heard = self.speech.recognize(body)
+            except RuntimeError as e:
+                return False, f'Voice is not available: {e}', ''
+            return (*self.voice(heard), heard)
+        if path == '/api/say':
+            text = (parse_qs(query).get('text') or [''])[0][:200]
+            return (*self.voice(text), text)
+        if path == '/api/voice/confirm':
+            return (*self.voice('confirm'), 'confirm')
+        if path == '/api/voice/cancel':
+            return (*self.voice('cancel'), 'cancel')
+        return None
 
     # -------------------------------------------------------------- commands
     def call(self, client, request=None, what='Mission controller'):
@@ -491,6 +625,18 @@ class DashboardNode(Node):
             return True, message if count == 1 else f'Added {added} obstacles'
         return False, f'Added {added} of {count}: {message}'
 
+    def save_tiles(self, query):
+        """Keep the map around lat/lon (or the drone, or home) on disk. Returns (ok, message)."""
+        lat, lon = query_number(query, 'lat'), query_number(query, 'lon')
+        if lat is None or lon is None:
+            if self.px4_origin is None:
+                return False, 'No drone position yet: give a latitude and longitude'
+            with self.lock:
+                v = self.state.get('vehicle')
+            lat, lon = ned_to_gps(v['n'], v['e'], self.px4_origin) if v else (
+                self.px4_origin['lat'], self.px4_origin['lon'])
+        return self.tiles.prefetch(lat, lon, query_number(query, 'radius') or 1000)
+
     def command(self, path, query):
         """Run one POST command. Returns (ok, message, label for the log or None)."""
         if path == '/api/start':
@@ -517,6 +663,8 @@ class DashboardNode(Node):
             return (*self.add_obstacles(obstacle_count(query)), None)
         if path == '/api/obstacles/clear':
             return (*self.trigger(self.clear_obstacles_cli, what='Obstacle service'), None)
+        if path == '/api/tiles/save':
+            return (*self.save_tiles(query), 'Save map')
         return None
 
 
@@ -527,11 +675,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # the page polls constantly; keep the ROS log readable
 
-    def _send(self, code, body, ctype):
+    def _send(self, code, body, ctype, cache='no-store'):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', cache)
         self.end_headers()
         self.wfile.write(body)
 
@@ -545,6 +693,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, f.read(), 'text/html; charset=utf-8')
         elif path == '/api/map':
             self._json(200, self.node.map)
+        elif path.startswith('/tiles/'):
+            tile = parse_tile_path(path)
+            data = self.node.tiles.get(*tile) if tile else None
+            if data:
+                self._send(200, data, 'image/jpeg', cache='max-age=86400')
+            else:
+                self._json(404, {'error': 'no tile'})
         elif path == '/api/events':
             self._events()
         elif path == '/camera.mjpg':
@@ -553,13 +708,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {'error': 'not found'})
 
     def do_POST(self):
-        length = int(self.headers.get('Content-Length') or 0)
-        if length:
-            self.rfile.read(length)
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY_BYTES:
+            self.close_connection = True
+            self._json(413, {'ok': False, 'message': 'Request too large'})
+            return
+        body = self.rfile.read(length) if length else b''
         if not is_same_origin(self.headers.get('Origin'), self.headers.get('Host', '')):
             self._json(403, {'ok': False, 'message': 'Requests from other sites are not allowed'})
             return
         url = urlsplit(self.path)
+        voice = self.node.voice_route(url.path, url.query, body)
+        if voice is not None:
+            ok, msg, heard = voice
+            self._json(200, {'ok': ok, 'message': msg, 'heard': heard})
+            return
         result = self.node.command(url.path, url.query)
         if result is None:
             self._json(404, {'ok': False, 'message': 'not found'})

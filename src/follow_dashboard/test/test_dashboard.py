@@ -2,7 +2,7 @@ import os
 
 import math
 
-from follow_dashboard.dashboard_node import (EventLog, RateMeter, finite, gps_to_ned, is_same_origin, load_map,
+from follow_dashboard.dashboard_node import (EventLog, RateMeter, finite, gps_to_ned, is_same_origin, load_map, ned_to_gps,
                                              nav_state_name, obstacle_count, quat_pitch_yaw_deg, query_number)
 
 CITY_MAP = os.path.join(os.path.dirname(__file__), '..', '..', 'follow_sim', 'config', 'city_map.yaml')
@@ -112,3 +112,12 @@ def test_gimbal_quaternion_to_pitch_and_yaw():
 def test_flight_mode_names():
     assert nav_state_name(14) == 'Offboard'
     assert nav_state_name(99) == 'mode 99'
+
+
+def test_ned_to_gps_inverts_gps_to_ned():
+    for origin in ({'lat': 47.3977, 'lon': 8.5456, 'x': 0.0, 'y': 0.0},
+                   {'lat': 18.52, 'lon': 73.85, 'x': 12.0, 'y': -7.0}):
+        for n, e in ((0.0, 0.0), (250.0, -400.0), (-900.0, 30.0)):
+            lat, lon = ned_to_gps(n, e, origin)
+            n2, e2 = gps_to_ned(lat, lon, origin)
+            assert abs(n2 - n) < 1e-6 and abs(e2 - e) < 1e-6
