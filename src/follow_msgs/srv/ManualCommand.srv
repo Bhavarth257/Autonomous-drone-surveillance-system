@@ -1,0 +1,15 @@
+# Operator flying commands for mission_manager (/mission/manual), e.g. from voice.
+# Any of them except FOLLOW puts the mission in MANUAL: following stops until FOLLOW.
+uint8 TAKEOFF=1     # from IDLE: arm, climb to value m (0: takeoff_alt_m) and hover
+uint8 ALTITUDE=2    # climb or descend to value m above home, where it is
+uint8 CLIMB=3       # climb value m (negative: descend)
+uint8 TURN=4        # turn value degrees, positive to the right (clockwise from above)
+uint8 MOVE=5        # fly value m toward direction_deg from the current heading (0 ahead, 90 right)
+uint8 FOLLOW=6      # leave MANUAL and go back to following the person
+
+uint8 command
+float32 value
+float32 direction_deg
+---
+bool success
+string message

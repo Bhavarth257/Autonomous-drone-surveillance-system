@@ -49,9 +49,9 @@ class Reference {
             double v_down = 1.5)
       : v_max_(v_max), a_max_(a_max), kp_(kp), max_lead_(max_lead), v_up_(v_up), v_down_(v_down) {}
 
-  void reset(const Vec3 &pos) {
+  void reset(const Vec3 &pos, const Vec3 &vel = {}) {
     pos_ = pos;
-    vel_ = {};
+    vel_ = vel;
   }
 
   void step(const Vec3 &goal, const Vec3 &goal_vel, const Vec3 &vehicle, double dt) {
@@ -96,6 +96,32 @@ inline Vec3 follow_point(const Vec3 &target, const Vec3 &vehicle, double distanc
   const Vec3 d = vehicle - target;
   const double b = d.norm_xy() > 0.5 ? std::atan2(d.y, d.x) : fallback_bearing;
   return {target.x + distance * std::cos(b), target.y + distance * std::sin(b), target.z - alt};
+}
+
+/**
+ * Operator stick (keyboard) input, body frame: forward and right in m/s, up in
+ * m/s, yaw_rate in rad/s, positive to the right (clockwise seen from above).
+ */
+struct Stick {
+  double forward{0}, right{0}, up{0}, yaw_rate{0};
+  bool active() const { return forward != 0.0 || right != 0.0 || up != 0.0 || yaw_rate != 0.0; }
+};
+
+/**
+ * NED velocity for a stick input while facing `yaw`. Backward and sideways
+ * parts, which a forward-looking camera cannot check, are capped at
+ * `blind_speed`; the horizontal total at `max_speed`. Up is NED -z.
+ */
+inline Vec3 stick_velocity(const Stick &s, double yaw, double max_speed, double blind_speed) {
+  double f = std::max(s.forward, -blind_speed);
+  double r = std::clamp(s.right, -blind_speed, blind_speed);
+  const double n = std::hypot(f, r);
+  if (n > max_speed && n > 1e-9) {
+    f *= max_speed / n;
+    r *= max_speed / n;
+  }
+  const double c = std::cos(yaw), sn = std::sin(yaw);
+  return {f * c - r * sn, f * sn + r * c, -s.up};
 }
 
 /** Point on a circle around `center` at `angle` (NED heading from center). */

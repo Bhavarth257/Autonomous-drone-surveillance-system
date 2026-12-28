@@ -4,7 +4,7 @@ sim.launch.py — city_block scenario: Gazebo + PX4 SITL + bridges + target sim.
 Runs on Ubuntu 24.04 / ROS 2 Jazzy and on Ubuntu 22.04 / ROS 2 Humble. Both
 use Gazebo Harmonic; on Humble the ros_gz bridge must be a Harmonic build.
 
-  ros2 launch follow_sim sim.launch.py [gui:=true] [teleop:=true] [qgc:=false] [mission:=true]
+  ros2 launch follow_sim sim.launch.py [gui:=true] [teleop:=true] [keys:=true] [qgc:=false] [mission:=true]
                                       [camera:=true] [rviz:=true] [perception:=true]
                                       [core:=true] [px4_dir:=~/PX4-Autopilot]
 
@@ -219,6 +219,13 @@ def launch_setup(context):
         name='teleop_terminal',
         condition=IfCondition(LaunchConfiguration('teleop')))
 
+    # Fly the drone from the keyboard (follow_teleop, a small X11 window)
+    key_flight = ExecuteProcess(
+        cmd=['ros2', 'run', 'follow_teleop', 'key_flight'],
+        env=desnapped_env({}),
+        name='key_flight',
+        condition=IfCondition(LaunchConfiguration('keys')))
+
     # Live view of the gimbal camera (rqt is a Qt app: strip the snap vars too)
     camera_view = ExecuteProcess(
         cmd=['ros2', 'run', 'rqt_image_view', 'rqt_image_view',
@@ -249,7 +256,7 @@ def launch_setup(context):
         # PX4 polls for the world itself; the delay just keeps logs readable.
         TimerAction(period=3.0, actions=[px4]),
         TimerAction(period=6.0, actions=[px4_params]),
-        TimerAction(period=5.0, actions=[core, teleop, camera_view, depth_cloud, depth_view, qgc]),
+        TimerAction(period=5.0, actions=[core, teleop, key_flight, camera_view, depth_cloud, depth_view, qgc]),
     ]
 
 
@@ -258,6 +265,8 @@ def generate_launch_description():
         DeclareLaunchArgument('gui', default_value='true', description='Start Gazebo GUI'),
         DeclareLaunchArgument('teleop', default_value='true',
                               description='Open a terminal with the human keyboard teleop'),
+        DeclareLaunchArgument('keys', default_value='true',
+                              description='Open the window that flies the drone from the keyboard'),
         DeclareLaunchArgument('qgc', default_value='false', description='Start QGroundControl'),
         DeclareLaunchArgument('mission', default_value='true', description='Start mission_manager'),
         DeclareLaunchArgument('perception', default_value='true',

@@ -24,6 +24,7 @@
   <exec_depend>follow_mission</exec_depend>
   <exec_depend>follow_dashboard</exec_depend>
   <exec_depend>follow_bringup</exec_depend>
+  <exec_depend>follow_teleop</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
 
   <test_depend>python3-pytest</test_depend>

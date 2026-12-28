@@ -10,6 +10,7 @@ uint8 LOST=6
 uint8 SEARCH=7
 uint8 RETURN=8
 uint8 LANDING=9
+uint8 MANUAL=10     # flying operator commands (/mission/manual), not following
 
 std_msgs/Header header
 

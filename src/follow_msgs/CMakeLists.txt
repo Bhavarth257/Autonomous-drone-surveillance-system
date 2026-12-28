@@ -11,6 +11,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Track.msg"
   "msg/TrackArray.msg"
   "srv/SelectTarget.srv"
+  "srv/ManualCommand.srv"
   DEPENDENCIES std_msgs
 )
 

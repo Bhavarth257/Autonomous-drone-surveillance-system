@@ -74,3 +74,55 @@ TEST(Geometry, SpiralGrowsBySpacingPerTurn) {
   EXPECT_NEAR(p.norm_xy(), 20.0, 0.2);
   EXPECT_NEAR(p.z, -45.0, 1e-9);
 }
+
+TEST(Stick, BodyToNed) {
+  // Facing north: forward is north, right is east, up is -z.
+  Vec3 v = stick_velocity({3, 0, 0, 0}, 0.0, 8, 8);
+  EXPECT_NEAR(v.x, 3.0, 1e-9);
+  EXPECT_NEAR(v.y, 0.0, 1e-9);
+  v = stick_velocity({0, 2, 1, 0}, 0.0, 8, 8);
+  EXPECT_NEAR(v.x, 0.0, 1e-9);
+  EXPECT_NEAR(v.y, 2.0, 1e-9);
+  EXPECT_NEAR(v.z, -1.0, 1e-9);
+  // Facing east: forward is east, right is south.
+  v = stick_velocity({3, 2, 0, 0}, M_PI / 2, 8, 8);
+  EXPECT_NEAR(v.x, -2.0, 1e-9);
+  EXPECT_NEAR(v.y, 3.0, 1e-9);
+}
+
+TEST(Stick, CapsSpeedAndBlindDirections) {
+  // Backward and sideways capped at the blind speed, forward is not.
+  Vec3 v = stick_velocity({-6, 0, 0, 0}, 0.0, 8, 3);
+  EXPECT_NEAR(v.x, -3.0, 1e-9);
+  v = stick_velocity({0, -6, 0, 0}, 0.0, 8, 3);
+  EXPECT_NEAR(v.y, -3.0, 1e-9);
+  v = stick_velocity({6, 0, 0, 0}, 0.0, 8, 3);
+  EXPECT_NEAR(v.x, 6.0, 1e-9);
+  // Diagonal held to the horizontal limit.
+  v = stick_velocity({8, 3, 0, 0}, 0.0, 5, 3);
+  EXPECT_NEAR(v.norm_xy(), 5.0, 1e-9);
+  EXPECT_FALSE(Stick{}.active());
+  EXPECT_TRUE((Stick{0, 0, 0, 0.1}.active()));
+}
+
+TEST(Stick, LetGoBrakesToAStopAndHolds) {
+  // What mission_manager does: keys held -> goal at the reference with the
+  // stick velocity as feed-forward; let go -> zero velocity, so the
+  // reference brakes at the acceleration limit instead of springing back.
+  Reference ref(8.0, 2.5, 0.8, 1e9);
+  ref.reset({0, 0, 0});
+  for (int i = 0; i < 100; ++i) ref.step(ref.pos(), {5, 0, 0}, ref.pos(), 0.05);  // 5 s held
+  EXPECT_NEAR(ref.vel().x, 5.0, 1e-6);
+  const double released_at = ref.pos().x;
+  int ticks = 0;
+  while (ref.vel().norm() > 0.05 && ticks < 200) {
+    ref.step(ref.pos(), {}, ref.pos(), 0.05);
+    ++ticks;
+  }
+  // 5 m/s at 2.5 m/s^2: about 2 s and 5 m, never backwards.
+  EXPECT_NEAR(ticks * 0.05, 2.0, 0.1);
+  EXPECT_NEAR(ref.pos().x - released_at, 5.0, 0.3);
+  const Vec3 stop = ref.pos();
+  for (int i = 0; i < 100; ++i) ref.step(stop, {}, ref.pos(), 0.05);  // then hold there
+  EXPECT_NEAR((ref.pos() - stop).norm(), 0.0, 0.05);
+}

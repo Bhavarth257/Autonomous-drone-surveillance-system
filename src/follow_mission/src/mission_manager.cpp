@@ -8,6 +8,14 @@
  *   SEARCH <---------15 s------ | --- LOST <-----------+
  *   any airborne state -return-> RETURN -> LANDING -> IDLE
  *
+ *   Operator flying commands (/mission/manual, e.g. by voice): take off and
+ *   hover, go to an altitude, climb, turn, move. Any of them enters MANUAL,
+ *   which holds the last commanded pose; FOLLOW goes back to TRANSIT.
+ *   Stick input (/mission/stick, e.g. follow_teleop's key_flight) flies a
+ *   velocity like a commercial drone: keys held fly it, let go and it brakes
+ *   to a level hover and holds there. Touching the sticks in flight also
+ *   enters MANUAL. It brakes for obstacles ahead and keeps the altitude limits.
+ *
  * The target comes from perception: GPS-only until the camera locks on
  * (TargetState.source). TRANSIT only needs GPS; FOLLOW and ORBIT need the
  * camera. LOST / SEARCH timing is driven by the camera lock, or by the
@@ -43,6 +51,9 @@
  *   /fmu/out/home_position_v1            px4_msgs/HomePosition (home_from_px4)
  *   /perception/tracks                   follow_msgs/TrackArray (is the pad clear?)
  *   <depth_topic>, <depth_info_topic>    sensor_msgs/Image (32FC1 m or 16UC1 mm), CameraInfo
+ *   /mission/stick                       geometry_msgs/Twist, body frame (x forward, y left,
+ *                                        z up, angular.z left), m/s and rad/s; stale after
+ *                                        stick_timeout_s, so a lost sender brakes to a hover
  *   <target_topic>                       follow_msgs/TargetState (NED, PX4 local; source says
  *                                        whether it is GPS-only or camera-confirmed)
  * Publications:
@@ -58,6 +69,8 @@
  *   /mission/land                        std_srvs/Trigger: land where it is now (PX4 auto-land)
  *   /mission/hold                        std_srvs/SetBool: true holds position (the camera keeps
  *                                        watching the target), false carries on where it left off
+ *   /mission/manual                      follow_msgs/ManualCommand: take off / altitude / climb /
+ *                                        turn / move, or back to following (see the .srv)
  *
  * follow_distance_m and follow_alt_m can be changed in flight (ros2 param set,
  * or the dashboard); values outside kFollowDist / kFollowAlt are refused.
@@ -65,6 +78,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <future>
 #include <memory>
@@ -74,7 +88,9 @@
 #include <follow_msgs/msg/mission_state.hpp>
 #include <follow_msgs/msg/target_state.hpp>
 #include <follow_msgs/msg/track_array.hpp>
+#include <follow_msgs/srv/manual_command.hpp>
 #include <geometry_msgs/msg/pose_array.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <px4_msgs/msg/battery_status.hpp>
 #include <px4_msgs/msg/gimbal_device_attitude_status.hpp>
@@ -103,6 +119,7 @@
 using namespace std::chrono_literals;
 using follow_msgs::msg::MissionState;
 using follow_msgs::msg::TargetState;
+using ManualCommand = follow_msgs::srv::ManualCommand;
 using px4_msgs::msg::VehicleCommand;
 using px4_msgs::msg::VehicleStatus;
 namespace fm = follow_mission;
@@ -113,6 +130,7 @@ constexpr uint8_t kSrcComponent = 191;  // MAVLink onboard computer
 constexpr uint16_t kCmdGimbalPitchYaw = 1000;
 constexpr uint16_t kCmdGimbalConfigure = 1001;
 constexpr double kMaxTravelYawErr = 0.6;  // rad: turn toward travel before moving
+constexpr double kStickMargin = 3.0;      // m: keys brake this far short of an obstacle or limit
 constexpr double kEscape = 4.0;           // m: may start inside occupied space, must leave within this
 constexpr double kMinPathSpeed = 1.5;     // m/s: floor when slowing for corners, so a path always finishes
 constexpr double kMaxPoseAge = 0.5;       // s: newest pose data may lag a depth frame by at most this
@@ -132,6 +150,7 @@ const char *state_name(uint8_t s) {
     case MissionState::SEARCH: return "SEARCH";
     case MissionState::RETURN: return "RETURN";
     case MissionState::LANDING: return "LANDING";
+    case MissionState::MANUAL: return "MANUAL";
   }
   return "?";
 }
@@ -151,6 +170,14 @@ class MissionManager : public rclcpp::Node {
     max_speed_ = get_parameter("max_speed_mps").as_double();
     max_accel_ = get_parameter("max_accel_mps2").as_double();
     takeoff_alt_ = declare_parameter("takeoff_alt_m", 5.0);
+    // Operator commands (MANUAL): altitude limits and the longest single move.
+    manual_min_alt_ = declare_parameter("manual_min_alt_m", 2.0);
+    manual_max_alt_ = declare_parameter("manual_max_alt_m", 50.0);
+    manual_max_move_ = declare_parameter("manual_max_move_m", 50.0);
+    // Stick (keyboard) flying: input older than this counts as let go; backward
+    // and sideways speed, which the forward depth camera cannot check.
+    stick_timeout_ = declare_parameter("stick_timeout_s", 0.3);
+    stick_blind_speed_ = declare_parameter("stick_blind_speed_mps", 3.0);
     follow_dist_ = declare_parameter("follow_distance_m", 6.0);
     follow_alt_ = declare_parameter("follow_alt_m", 5.0);
     orbit_speed_ = declare_parameter("orbit_speed_mps", 1.5);
@@ -225,6 +252,7 @@ class MissionManager : public rclcpp::Node {
     lpos_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
         "/fmu/out/vehicle_local_position_v1", px4_qos, [this](px4_msgs::msg::VehicleLocalPosition::SharedPtr m) {
           veh_ = {m->x, m->y, m->z};
+          veh_vel_ = {m->vx, m->vy, m->vz};
           heading_ = m->heading;
           lpos_valid_ = m->xy_valid && m->z_valid;
           // PX4 stamps are on the ROS clock while UXRCE_DDS_SYNCT=1 (PX4 default);
@@ -317,6 +345,19 @@ class MissionManager : public rclcpp::Node {
     hold_srv_ = create_service<std_srvs::srv::SetBool>(
         "/mission/hold", [this](const std_srvs::srv::SetBool::Request::SharedPtr req,
                                 std_srvs::srv::SetBool::Response::SharedPtr res) { on_hold(req->data, res); });
+    stick_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+        "/mission/stick", 10, [this](geometry_msgs::msg::Twist::SharedPtr m) {
+          // Body FLU in, stored as forward / right / up / clockwise yaw rate.
+          const fm::Stick s{m->linear.x, -m->linear.y, m->linear.z, -m->angular.z};
+          if (!std::isfinite(s.forward) || !std::isfinite(s.right) || !std::isfinite(s.up) ||
+              !std::isfinite(s.yaw_rate))
+            return;
+          stick_ = s;
+          stick_rx_ = steady_now();
+        });
+    manual_srv_ = create_service<ManualCommand>(
+        "/mission/manual", [this](const ManualCommand::Request::SharedPtr req,
+                                  ManualCommand::Response::SharedPtr res) { on_manual(*req, *res); });
     param_cb_ = add_on_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter> &ps) { return on_set_parameters(ps); });
 
@@ -335,45 +376,179 @@ class MissionManager : public rclcpp::Node {
 
  private:
   // ---------------------------------------------------------------- commands
+  /** Why a take-off is not possible now, or empty if it is. */
+  std::string takeoff_refusal(bool need_target) const {
+    if (state_ != MissionState::IDLE) return std::string("already flying (") + state_name(state_) + ")";
+    if (!lpos_valid_) return "no valid local position from PX4";
+    if (!landed_) return "vehicle is not landed";
+    if (battery_ >= 0.0 && battery_ <= battery_return_) return "battery too low to start";
+    if (need_target && !target_valid()) return "no target position";
+    if (depth_blind()) return "no depth frames being mapped (camera, camera_info or PX4 time sync)";
+    return "";
+  }
+
+  /** Arm and climb to `alt` over this spot; then follow the person, or hover (manual). */
+  void begin_takeoff(double alt, bool manual, const std::string &why) {
+    if (home_from_px4_ && !have_home_) {
+      // PX4 publishes home only when it changes, so a stack started after
+      // PX4 set it never hears it. PX4 resets home to where it arms, i.e.
+      // here, and publishes that on arming.
+      home_ = {veh_.x, veh_.y, 0.0};
+      have_home_ = true;
+      RCLCPP_INFO(get_logger(), "home: no home heard from PX4 yet, using the take-off point N %.1f E %.1f",
+                  home_.x, home_.y);
+    }
+    takeoff_xy_ = veh_;
+    takeoff_goal_alt_ = alt;
+    manual_takeoff_ = manual;
+    ref_.reset(veh_);
+    yaw_sp_ = heading_;
+    offboard_sent_ = false;
+    clear_path();
+    transition(MissionState::TAKEOFF, why);
+  }
+
   void on_start(std_srvs::srv::Trigger::Response::SharedPtr res) {
-    if (state_ != MissionState::IDLE) {
-      res->success = false;
-      res->message = std::string("mission already running (") + state_name(state_) + ")";
-    } else if (!lpos_valid_) {
-      res->success = false;
-      res->message = "no valid local position from PX4";
-    } else if (!landed_) {
-      res->success = false;
-      res->message = "vehicle is not landed";
-    } else if (battery_ >= 0.0 && battery_ <= battery_return_) {
-      res->success = false;
-      res->message = "battery too low to start";
-    } else if (!target_valid()) {
-      res->success = false;
-      res->message = "no target position";
-    } else if (depth_blind()) {
-      res->success = false;
-      res->message = "no depth frames being mapped (camera, camera_info or PX4 time sync)";
-    } else {
-      if (home_from_px4_ && !have_home_) {
-        // PX4 publishes home only when it changes, so a stack started after
-        // PX4 set it never hears it. PX4 resets home to where it arms, i.e.
-        // here, and publishes that on arming.
-        home_ = {veh_.x, veh_.y, 0.0};
-        have_home_ = true;
-        RCLCPP_INFO(get_logger(), "home: no home heard from PX4 yet, using the take-off point N %.1f E %.1f",
-                    home_.x, home_.y);
-      }
-      takeoff_xy_ = veh_;
-      ref_.reset(veh_);
-      yaw_sp_ = heading_;
-      offboard_sent_ = false;
-      clear_path();
-      transition(MissionState::TAKEOFF, "start requested");
-      res->success = true;
+    const std::string why = state_ == MissionState::IDLE ? takeoff_refusal(true)
+                                                         : std::string("mission already running (") +
+                                                               state_name(state_) + ")";
+    res->success = why.empty();
+    if (res->success) {
+      begin_takeoff(takeoff_alt_, false, "start requested");
       res->message = "taking off";
+    } else {
+      res->message = why;
     }
     RCLCPP_INFO(get_logger(), "start: %s", res->message.c_str());
+  }
+
+  /** Into MANUAL (or stay there): stop following and hold the current pose until told otherwise. */
+  void enter_manual(const std::string &why) {
+    if (state_ != MissionState::MANUAL) {
+      manual_goal_ = ref_.pos();
+      manual_yaw_ = yaw_sp_;
+      stick_flying_ = stick_was_active_ = false;
+      transition(MissionState::MANUAL, why);
+    } else {
+      message_ = why;
+    }
+    manual_moving_ = false;
+    paused_ = false;
+    clear_path();
+  }
+
+  void on_manual(const ManualCommand::Request &req, ManualCommand::Response &res) {
+    const double t = steady_now();
+    char buf[160];
+    res.success = false;
+    const bool flying = airborne_state();
+    const bool manual = state_ == MissionState::MANUAL;
+    switch (req.command) {
+      case ManualCommand::Request::TAKEOFF: {
+        const double alt = req.value > 0.f ? double(req.value) : takeoff_alt_;
+        const std::string why = takeoff_refusal(false);
+        if (!why.empty()) {
+          res.message = why;
+        } else if (alt < manual_min_alt_ || alt > manual_max_alt_) {
+          std::snprintf(buf, sizeof buf, "take-off height must be %.0f-%.0f m", manual_min_alt_, manual_max_alt_);
+          res.message = buf;
+        } else {
+          std::snprintf(buf, sizeof buf, "taking off to %.0f m", alt);
+          begin_takeoff(alt, true, std::string("operator: ") + buf);
+          res.success = true;
+          res.message = buf;
+        }
+        break;
+      }
+      case ManualCommand::Request::ALTITUDE:
+      case ManualCommand::Request::CLIMB: {
+        if (!flying) {
+          res.message = std::string("not flying (") + state_name(state_) + ")";
+          break;
+        }
+        const double now_alt = manual ? -manual_goal_.z : -veh_.z;
+        const double alt = req.command == ManualCommand::Request::ALTITUDE ? double(req.value) : now_alt + req.value;
+        const fm::Vec3 from = ref_.pos();
+        const fm::Vec3 g{from.x, from.y, -alt};
+        if (alt < manual_min_alt_ || alt > manual_max_alt_) {
+          std::snprintf(buf, sizeof buf, "altitude must be %.0f-%.0f m (asked %.0f m)", manual_min_alt_,
+                        manual_max_alt_, alt);
+          res.message = buf;
+        } else if (!map_->is_free(g, t) || !map_->segment_free(from, g, t, true, kEscape)) {
+          res.message = "something is in the way at that height (a roof, an obstacle, or the map's ceiling)";
+        } else {
+          std::snprintf(buf, sizeof buf, "going to %.0f m", alt);
+          enter_manual(std::string("operator: ") + buf);
+          manual_goal_ = g;
+          res.success = true;
+          res.message = buf;
+        }
+        break;
+      }
+      case ManualCommand::Request::TURN: {
+        if (!flying) {
+          res.message = std::string("not flying (") + state_name(state_) + ")";
+        } else if (std::abs(req.value) > 360.f) {
+          res.message = "turn at most 360 degrees";
+        } else {
+          const double base = manual ? manual_yaw_ : yaw_sp_;
+          const fm::Vec3 keep = manual && !manual_moving_ ? manual_goal_ : ref_.pos();
+          std::snprintf(buf, sizeof buf, "turning %.0f degrees %s", std::abs(req.value),
+                        req.value >= 0.f ? "right" : "left");
+          enter_manual(std::string("operator: ") + buf);
+          manual_goal_ = keep;
+          manual_yaw_ = fm::wrap_pi(base + req.value * M_PI / 180.0);
+          res.success = true;
+          res.message = buf;
+        }
+        break;
+      }
+      case ManualCommand::Request::MOVE: {
+        if (!flying) {
+          res.message = std::string("not flying (") + state_name(state_) + ")";
+          break;
+        }
+        const double dist = req.value;
+        const double h = (manual ? manual_yaw_ : yaw_sp_) + req.direction_deg * M_PI / 180.0;
+        const fm::Vec3 from = ref_.pos();
+        const fm::Vec3 dest{from.x + dist * std::cos(h), from.y + dist * std::sin(h),
+                            manual ? manual_goal_.z : from.z};
+        if (dist < 0.5 || dist > manual_max_move_) {
+          std::snprintf(buf, sizeof buf, "move 0.5-%.0f m at a time", manual_max_move_);
+          res.message = buf;
+        } else if (!map_->is_free(dest, t)) {
+          res.message = "that spot is inside a building, an obstacle, or off the map";
+        } else {
+          const double yaw = manual ? manual_yaw_ : yaw_sp_;
+          std::snprintf(buf, sizeof buf, "moving %.0f m", dist);
+          enter_manual(std::string("operator: ") + buf);
+          manual_goal_ = dest;
+          manual_yaw_ = yaw;  // faces its way there, then back to this heading
+          manual_moving_ = true;
+          res.success = true;
+          res.message = buf;
+        }
+        break;
+      }
+      case ManualCommand::Request::FOLLOW: {
+        if (!manual) {
+          res.message = flying ? "already following" : std::string("not flying (") + state_name(state_) + ")";
+        } else if (!target_valid()) {
+          res.message = "no target position";
+        } else {
+          clear_path();
+          paused_ = false;
+          transition(MissionState::TRANSIT, "operator: follow the person");
+          res.success = true;
+          res.message = "following the person";
+        }
+        break;
+      }
+      default:
+        res.message = "unknown command " + std::to_string(req.command);
+    }
+    RCLCPP_INFO(get_logger(), "manual %u (%.1f, %.0f deg): %s", req.command, req.value, req.direction_deg,
+                res.message.c_str());
   }
 
   void on_return(std_srvs::srv::Trigger::Response::SharedPtr res) {
@@ -480,11 +655,21 @@ class MissionManager : public rclcpp::Node {
       return;
     }
 
-    if (airborne_state() && state_ != MissionState::RETURN && battery_ >= 0.0 && battery_ <= battery_return_) {
+    if (airborne_state() && state_ != MissionState::RETURN && battery_low()) {
       clear_path();
       paused_ = false;
       return_phase_ = ReturnPhase::kToCheckPoint;
       transition(MissionState::RETURN, "battery low (" + std::to_string(int(battery_ * 100)) + " %), returning home");
+    }
+
+    // Sticks touched in flight: the operator takes over, as on a commercial drone.
+    const bool stick = t - stick_rx_ < stick_timeout_ && stick_.active();
+    if (stick && airborne_state()) {
+      if (battery_low()) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "battery low: ignoring the keys, returning home");
+      } else if (state_ != MissionState::MANUAL || paused_) {
+        enter_manual("operator: flying with keys");
+      }
     }
 
     fm::Vec3 goal = ref_.pos();
@@ -503,7 +688,7 @@ class MissionManager : public rclcpp::Node {
         return;  // no setpoints: control_node stays idle
 
       case MissionState::TAKEOFF: {
-        goal = {takeoff_xy_.x, takeoff_xy_.y, -takeoff_alt_};
+        goal = {takeoff_xy_.x, takeoff_xy_.y, -takeoff_goal_alt_};
         if (since_transition() > 1.0 && !offboard_sent_) {
           // PX4 needs a setpoint stream before it accepts offboard.
           offboard_pub_->publish(std_msgs::msg::Bool().set__data(true));
@@ -515,7 +700,33 @@ class MissionManager : public rclcpp::Node {
           return;
         }
         if (nav_state_ == VehicleStatus::NAVIGATION_STATE_OFFBOARD) offboard_seen_ = true;
-        if (armed_ && -veh_.z > takeoff_alt_ - 0.5) transition(MissionState::TRANSIT, "takeoff complete");
+        if (armed_ && -veh_.z > takeoff_goal_alt_ - 0.5) {
+          if (manual_takeoff_) {
+            manual_goal_ = goal;
+            manual_yaw_ = yaw_sp_;
+            manual_moving_ = false;
+            transition(MissionState::MANUAL, "take-off complete, hovering");
+          } else {
+            transition(MissionState::TRANSIT, "takeoff complete");
+          }
+        }
+        break;
+      }
+
+      case MissionState::MANUAL: {
+        if (stick || stick_flying_) {
+          fly_stick(stick, t, goal, goal_vel);
+          yaw_goal = manual_yaw_;
+          break;
+        }
+        if (manual_moving_) {
+          navigate(manual_goal_, {}, t, goal, goal_vel);
+          face_travel = true;
+          if ((veh_ - manual_goal_).norm() < 1.0) manual_moving_ = false;
+        } else {
+          goal = manual_goal_;  // straight up/down or hover: checked free when commanded
+        }
+        yaw_goal = manual_yaw_;
         break;
       }
 
@@ -682,7 +893,7 @@ class MissionManager : public rclcpp::Node {
           goal_vel = {};
         }
       } else {
-        yaw_goal = fm::bearing(veh_, target_);
+        yaw_goal = state_ == MissionState::MANUAL ? manual_yaw_ : fm::bearing(veh_, target_);
       }
     }
     // Closed loop on the depth camera: below rooftops (everywhere without a
@@ -699,6 +910,74 @@ class MissionManager : public rclcpp::Node {
     yaw_sp_ = fm::step_yaw(yaw_sp_, yaw_goal, yaw_rate_, kDt);
     publish_setpoint();
   }
+
+  // ---------------------------------------------------------- stick flying
+  /**
+   * Keys held: fly the stick velocity (the reference ramps to it at
+   * max_accel_). Let go: zero velocity at the reference itself, so it brakes
+   * at max_accel_ without springing back, then holds where it stopped; PX4
+   * levels the drone once it is no longer accelerating.
+   */
+  void fly_stick(bool active, double t, fm::Vec3 &goal, fm::Vec3 &goal_vel) {
+    if (!active && stick_was_active_) {
+      // Let go: brake from where the drone really is and how fast it really
+      // goes. The reference leads the drone while it speeds up; braking from
+      // there would stop short of the drone, which then springs back.
+      ref_.reset(veh_, veh_vel_);
+    }
+    stick_was_active_ = active;
+    const fm::Vec3 from = ref_.pos();
+    goal = from;
+    manual_goal_ = from;
+    if (!active) {
+      goal_vel = {};
+      manual_yaw_ = yaw_sp_;
+      if (ref_.vel().norm() < 0.05) stick_flying_ = false;  // stopped: MANUAL holds manual_goal_
+      return;
+    }
+    if (manual_moving_) {  // keys override a voice move in progress
+      manual_moving_ = false;
+      clear_path();
+    }
+    stick_flying_ = true;
+    const double cap = -from.z < rooftop_alt_ ? std::min(max_speed_, canyon_speed_) : max_speed_;
+    fm::Vec3 v = fm::stick_velocity(stick_, yaw_sp_, cap, std::min(cap, stick_blind_speed_));
+
+    // Brake for anything within stopping distance (plus a margin) along the way.
+    const char *note = nullptr;
+    const double vh = v.norm_xy();
+    if (vh > 0.05) {
+      const double look = vh * vh / (2.0 * max_accel_) + kStickMargin;
+      const fm::Vec3 probe{from.x + v.x / vh * look, from.y + v.y / vh * look, from.z};
+      if (!map_->segment_free(from, probe, t, true, kEscape)) {
+        v.x = v.y = 0.0;
+        note = "obstacle ahead: braking";
+      }
+    }
+    if (std::abs(v.z) > 0.05) {
+      const bool climbing = v.z < 0.0;  // NED
+      const double stop = v.z * v.z / (2.0 * max_accel_);
+      const double alt_after = -from.z + (climbing ? stop : -stop);
+      const fm::Vec3 probe{from.x, from.y, from.z + (climbing ? -1.0 : 1.0) * (stop + kStickMargin)};
+      if (climbing ? alt_after > manual_max_alt_ : alt_after < manual_min_alt_) {
+        v.z = 0.0;
+        note = climbing ? "at the height limit" : "at the lowest height";
+      } else if (!map_->segment_free(from, probe, t, true, kEscape)) {
+        v.z = 0.0;
+        note = climbing ? "something above: stopped climbing" : "something below: stopped descending";
+      }
+    }
+    goal_vel = v;
+    manual_yaw_ = fm::wrap_pi(yaw_sp_ + std::clamp(stick_.yaw_rate, -yaw_rate_, yaw_rate_) * kDt);
+    if (note) {
+      if (message_ != note) RCLCPP_INFO(get_logger(), "keys: %s", note);
+      message_ = note;
+    } else {
+      message_ = "operator: flying with keys";
+    }
+  }
+
+  bool battery_low() const { return battery_ >= 0.0 && battery_ <= battery_return_; }
 
   // ----------------------------------------------------------- navigation
   /**
@@ -1080,7 +1359,7 @@ class MissionManager : public rclcpp::Node {
   };
   std::unordered_map<uint64_t, SensedPoint> sensed_;  // one per grid column
 
-  fm::Vec3 veh_{};
+  fm::Vec3 veh_{}, veh_vel_{};
   double heading_{0};
   std::array<float, 4> q_{1, 0, 0, 0};
   bool lpos_valid_{false}, have_att_{false}, armed_{false}, landed_{true};
@@ -1100,6 +1379,17 @@ class MissionManager : public rclcpp::Node {
   double yaw_sp_{0}, orbit_angle_{0}, orbit_dir_{1}, search_angle_{0};
   unsigned gimbal_ticks_{0};
   bool paused_{false};
+  // MANUAL: where to be and which way to face; moving = flying a MOVE via the planner
+  fm::Vec3 manual_goal_{};
+  double manual_yaw_{0}, takeoff_goal_alt_{5.0};
+  bool manual_moving_{false}, manual_takeoff_{false};
+  // Stick (keyboard) input and whether it is flying or still braking
+  fm::Stick stick_{};
+  double stick_rx_{-1e9}, stick_timeout_{0.3}, stick_blind_speed_{3.0};
+  bool stick_flying_{false}, stick_was_active_{false};
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr stick_sub_;
+  double manual_min_alt_{2.0}, manual_max_alt_{50.0}, manual_max_move_{50.0};
+  rclcpp::Service<ManualCommand>::SharedPtr manual_srv_;
   rclcpp::Time paused_at_{0, 0, RCL_ROS_TIME};
   fm::Vec3 hold_point_{};
 
