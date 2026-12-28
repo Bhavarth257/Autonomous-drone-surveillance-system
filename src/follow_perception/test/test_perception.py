@@ -248,3 +248,108 @@ def test_appearance_distance_bounds():
     assert appearance_distance(a, a) == pytest.approx(0.0)
     assert appearance_distance(a, b) == pytest.approx(1.0)
     assert appearance_distance(None, b) == 0.0
+
+
+# ------------------------------------------------------------ operator choice
+def test_operator_can_lock_a_person_the_gps_cannot_pick():
+    s = TargetSelector()
+    a = lambda t: (-1.0, 0.0)
+    b = lambda t: (1.0, 0.0)
+    tr = simulate(s, [a, b], lambda t: (0.0, 0.0), 0.0, 8.0)
+    assert s.target_id == -1  # ambiguous
+    pick = track_near(tr, (1.0, 0.0))
+    ok, _ = s.select(pick.id, tr)
+    assert ok and s.target_id == pick.id and s.manual
+
+
+def test_operator_lock_ignores_a_disagreeing_gps():
+    s = TargetSelector()
+    still = lambda t: (0.0, 0.0)
+    gps = lambda t: (0.0, 0.0) if t < 9.0 else (2.0 * (t - 9.0), 0.0)
+    tr = simulate(s, [still], gps, 0.0, 2.0)
+    s.select(track_near(tr, (0, 0)).id, tr)
+    simulate(s, [still], gps, 2.0, 28.0, tracker=tr)  # GPS walks away; an automatic lock drops
+    assert s.target_id == track_near(tr, (0, 0)).id
+
+
+def test_operator_lock_ends_with_the_track():
+    s = TargetSelector()
+    still = lambda t: (0.0, 0.0)
+    tr = simulate(s, [still], still, 0.0, 2.0)
+    s.select(track_near(tr, (0, 0)).id, tr)
+    statuses = []
+    t = 2.0
+    while t < 6.0:  # no detections: the track coasts, then dies
+        tr.update([], t)
+        s.after_tracking(tr)
+        statuses.append(s.status)
+        t += 0.1
+    assert s.target_id == -1 and not s.manual
+    assert any(st.startswith("operator's choice lost") for st in statuses)
+
+
+def test_unknown_track_cannot_be_selected():
+    s = TargetSelector()
+    tr = MultiPersonTracker()
+    ok, msg = s.select(7, tr)
+    assert not ok and s.target_id == -1
+
+
+def test_release_hands_back_to_the_gps():
+    s = TargetSelector()
+    a = lambda t: (-1.0, 0.0)
+    b = lambda t: (1.0, 0.0)
+    tr = simulate(s, [a, b], lambda t: (0.0, 0.0), 0.0, 8.0)
+    s.select(track_near(tr, (1.0, 0.0)).id, tr)
+    s.release()
+    assert s.target_id == -1 and not s.manual
+    simulate(s, [a, b], lambda t: (0.0, 0.0), 8.0, 12.0, tracker=tr)
+    assert s.target_id == -1  # still ambiguous by GPS alone
+
+
+def test_release_restores_the_gps_targets_appearance():
+    s = TargetSelector()
+    white, red = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    tr = MultiPersonTracker()
+    t = 0.0
+    while t < 9.0:  # GPS locks onto the person in white
+        tr.update([Detection((0.0, 0.0), 10.0, appearance=white),
+                   Detection((8.0, 0.0), 10.0, appearance=red)], t)
+        s.after_tracking(tr)
+        if abs(t - round(t)) < 0.05:
+            s.on_gps(t, np.array([0.0, 0.0]), tr)
+        t += 0.1
+    assert s.target_id == track_near(tr, (0, 0)).id
+    s.select(track_near(tr, (8, 0)).id, tr)   # operator picks the person in red...
+    s.release()                               # ...then hands back
+    assert appearance_distance(s.template, white) < 0.1
+
+
+def test_losing_the_operators_pick_goes_back_to_the_gps_targets_appearance():
+    s = TargetSelector()
+    white, red = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    tr = MultiPersonTracker()
+    t = 0.0
+    while t < 9.0:
+        tr.update([Detection((0.0, 0.0), 10.0, appearance=white),
+                   Detection((8.0, 0.0), 10.0, appearance=red)], t)
+        s.after_tracking(tr)
+        if abs(t - round(t)) < 0.05:
+            s.on_gps(t, np.array([0.0, 0.0]), tr)
+        t += 0.1
+    s.select(track_near(tr, (8, 0)).id, tr)
+    while t < 13.0:  # the picked person walks out of view
+        tr.update([Detection((0.0, 0.0), 10.0, appearance=white)], t)
+        s.after_tracking(tr)
+        t += 0.1
+    assert s.target_id == -1 and not s.manual
+    assert appearance_distance(s.template, white) < 0.1
+
+
+def test_release_without_an_operator_pick_keeps_the_gps_lock():
+    s = TargetSelector()
+    target = lambda t: (0.0, 0.0)
+    tr = simulate(s, [target], target, 0.0, 9.0)
+    locked = s.target_id
+    ok, _ = s.release()
+    assert ok and s.target_id == locked

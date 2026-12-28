@@ -24,6 +24,9 @@ Publications:
   /target/estimate                        follow_msgs/TargetState (NED, 20 Hz)
   /perception/tracks                      follow_msgs/TrackArray
   /perception/debug_image                 sensor_msgs/Image (annotated)
+Services:
+  /perception/select_target               follow_msgs/SelectTarget: the operator picks a track
+                                          (overrides the GPS match), -1 hands back to the GPS
 """
 import array
 import math
@@ -39,6 +42,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, NavSatFix
 
 from follow_msgs.msg import TargetState, Track as TrackMsg, TrackArray
+from follow_msgs.srv import SelectTarget
 from follow_perception.detector import PersonDetector, appearance
 from follow_perception.projection import (box_to_ground, camera_attitude, intrinsics,
                                           intrinsics_from_camera_info, quat_nlerp, rotate)
@@ -107,6 +111,7 @@ class PerceptionNode(Node):
         self.est_pub = self.create_publisher(TargetState, '/target/estimate', 10)
         self.tracks_pub = self.create_publisher(TrackArray, '/perception/tracks', 10)
         self.debug_pub = self.create_publisher(Image, '/perception/debug_image', 1)
+        self.create_service(SelectTarget, '/perception/select_target', self.on_select_target)
 
         self.create_timer(1.0 / p('detect_rate_hz', 12.0).value, self.process_frame)
         self.create_timer(0.05, self.publish_estimate)
@@ -125,6 +130,15 @@ class PerceptionNode(Node):
             self.get_logger().info(f'camera intrinsics from camera_info: {m.width}x{m.height} '
                                    f'fx {cam[0]:.1f} fy {cam[1]:.1f} cx {cam[2]:.1f} cy {cam[3]:.1f}')
         self.cam, self.cam_from_info = cam, True
+
+    def on_select_target(self, req, res):
+        """Operator's choice: a track id to follow, or -1 to go back to the GPS match."""
+        if req.track_id < 0:
+            res.success, res.message = self.selector.release()
+        else:
+            res.success, res.message = self.selector.select(req.track_id, self.tracker)
+        self.get_logger().info(f'select target {req.track_id}: {res.message}')
+        return res
 
     # PX4 stamps are on the ROS clock while UXRCE_DDS_SYNCT=1 (the PX4 default).
     def ros_now(self):

@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
 """
-dashboard_node.py — localhost web dashboard for the human-follow drone.
+dashboard_node.py — localhost command center for the human-follow drone.
 
   ros2 run follow_dashboard dashboard_node    # then open http://localhost:8080
 
 Python standard library only (no web framework), so it runs unchanged on the
-Jetson. Binds to 127.0.0.1 by default: Go / Return control a drone, and there
-is no login.
+Jetson. Binds to 127.0.0.1 by default: the page flies a drone, and there is
+no login.
 
   GET  /              the page
   GET  /api/map       building footprints (city_map, if given) and pad (NED)
-  GET  /api/events    live state, Server-Sent Events, 5 Hz
+  GET  /api/events    live state, health and the event log, Server-Sent Events, 5 Hz
   GET  /camera.mjpg   camera feed (only encoded while someone is watching)
   POST /api/start     /mission/start
   POST /api/return    /mission/return
-  POST /api/obstacles/add?count=N   add random obstacles (simulation only)
-  POST /api/obstacles/clear         remove them
+  POST /api/land      /mission/land: land where it is
+  POST /api/hold?on=1|0               /mission/hold: hold position / carry on
+  POST /api/target?id=N               /perception/select_target: follow track N, -1 = by GPS
+  POST /api/settings?follow_distance=M&follow_alt=M   mission_manager parameters
+  POST /api/obstacles/add?count=N     add random obstacles (simulation only)
+  POST /api/obstacles/clear           remove them
 """
+import collections
 import json
 import math
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,25 +38,48 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseArray
 from nav_msgs.msg import Path
-from px4_msgs.msg import BatteryStatus, VehicleLocalPosition, VehicleStatus
+from px4_msgs.msg import BatteryStatus, GimbalDeviceAttitudeStatus, VehicleLocalPosition, VehicleStatus
+from rcl_interfaces.msg import Log
+from rcl_interfaces.srv import SetParametersAtomically
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from sensor_msgs.msg import Image, NavSatFix
+from sensor_msgs.msg import CameraInfo, Image, NavSatFix
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 
 from follow_msgs.msg import MissionState, TrackArray
+from follow_msgs.srv import SelectTarget
 
 EVENT_PERIOD_S = 0.2
 CAMERA_MAX_FPS = 10.0
 JPEG_QUALITY = 70
 SERVICE_TIMEOUT_S = 5.0
 PX4_ARMED = VehicleStatus.ARMING_STATE_ARMED
-LOCAL_HOSTS = ('localhost', '127.0.0.1', '[::1]')
 MAX_OBSTACLES_PER_CLICK = 10
 WGS84_A = 6378137.0
 WGS84_E2 = 6.69437999014e-3
+RATE_WINDOW_S = 2.0
+LOG_SIZE = 300
+LOG_NODES = ('mission_manager', 'perception_node', 'control_node', 'command_node')
+LOG_REPEAT_S = 10.0          # the same warning again within this is not logged twice
+ROS_WARN, ROS_ERROR = 30, 40  # rcl_interfaces/Log levels (bytes constants in Humble)
 
+# Links watched for loss: state key -> (name in the log, seconds of silence that count as lost)
+LINKS = {
+    'vehicle': ('PX4 link', 1.0),
+    'mission': ('mission controller', 1.5),
+    'camera': ('camera', 1.5),
+    'tracks': ('perception', 2.0),
+    'gps': ("person's GPS", 5.0),
+}
+
+NAV_STATES = {
+    0: 'Manual', 1: 'Altitude', 2: 'Position', 3: 'Mission', 4: 'Hold', 5: 'Return (RTL)',
+    6: 'Position slow', 8: 'Altitude cruise', 10: 'Acro', 12: 'Descend', 13: 'Termination',
+    14: 'Offboard', 15: 'Stabilized', 17: 'Takeoff', 18: 'Land', 19: 'Follow target',
+    20: 'Precision land', 21: 'Orbit',
+}
 
 NO_MAP = {'buildings': [], 'pad': {'n': 0.0, 'e': 0.0, 'size': 3.0}, 'origin': None}
 
@@ -91,12 +120,89 @@ def obstacle_count(query):
     return min(max(n, 1), MAX_OBSTACLES_PER_CLICK)
 
 
+def query_number(query, key, kind=float):
+    """A finite number from the query string, or None."""
+    try:
+        v = kind(parse_qs(query)[key][0])
+    except (KeyError, IndexError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def is_same_origin(origin, host_header):
     """Browsers send Origin on cross-site POSTs: refuse those from other sites."""
     if not origin:
         return True  # curl and friends: not a browser, no ambient access to borrow
     parts = urlsplit(origin)
     return parts.netloc == host_header and parts.hostname in ('localhost', '127.0.0.1', '::1')
+
+
+def finite(v, digits=None):
+    """JSON has no NaN: None instead (the page shows a dash)."""
+    if v is None or not math.isfinite(v):
+        return None
+    return round(float(v), digits) if digits is not None else float(v)
+
+
+def nav_state_name(n):
+    return NAV_STATES.get(n, f'mode {n}')
+
+
+def quat_pitch_yaw_deg(q):
+    """Pitch (down negative) and yaw (from north) of a w, x, y, z quaternion, in degrees."""
+    w, x, y, z = q
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x)))))
+    yaw = math.degrees(math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+    return pitch, yaw
+
+
+def wrap_deg(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+class RateMeter:
+    """Messages per second over the last RATE_WINDOW_S."""
+
+    def __init__(self, window=RATE_WINDOW_S):
+        self.window = window
+        self.times = collections.deque()
+
+    def tick(self, now):
+        self.times.append(now)
+        self._trim(now)
+
+    def rate(self, now):
+        self._trim(now)
+        return len(self.times) / self.window
+
+    def _trim(self, now):
+        while self.times and now - self.times[0] > self.window:
+            self.times.popleft()
+
+
+class EventLog:
+    """What happened, newest last, numbered so each page fetches only what is new."""
+
+    def __init__(self, size=LOG_SIZE):
+        self.entries = collections.deque(maxlen=size)
+        self.seq = 0
+        self.last_text = {}   # text -> wall time it was last logged
+        self.lock = threading.Lock()
+
+    def add(self, level, source, text, now=None, dedupe=False):
+        now = time.time() if now is None else now
+        with self.lock:
+            if dedupe:
+                key = (source, re.sub(r'\d+(\.\d+)?', '#', text))  # '1.2 s' and '1.4 s' are the same warning
+                if now - self.last_text.get(key, -1e9) < LOG_REPEAT_S:
+                    return
+                self.last_text[key] = now
+            self.seq += 1
+            self.entries.append({'seq': self.seq, 't': now, 'level': level, 'source': source, 'text': text})
+
+    def since(self, seq):
+        with self.lock:
+            return [e for e in self.entries if e['seq'] > seq]
 
 
 class DashboardNode(Node):
@@ -111,38 +217,62 @@ class DashboardNode(Node):
         # GPS -> map frame: PX4's local-frame origin once it has one, else the map's.
         self.px4_origin = None
         image_topic = p('image_topic', '/perception/debug_image').value
+        camera_info_topic = p('camera_info_topic', '/follow/tracking_cam/camera_info').value
+        self.gimbal_yaw_in_vehicle_frame = p('gimbal_yaw_in_vehicle_frame', False).value
 
         self.lock = threading.Lock()
         self.state = {}
-        self.times = {}             # topic name -> monotonic time last heard
+        self.times = {}             # state key -> monotonic time last heard
+        self.rates = collections.defaultdict(RateMeter)
+        self.log = EventLog()
         self.jpeg = None
         self.jpeg_seq = 0
         self.jpeg_cond = threading.Condition()
         self.camera_clients = 0
         self.last_encode = 0.0
+        self.heading = 0.0
+        self.armed_since = None     # monotonic, while armed
+        self.last_flight_s = 0.0
+        self.link_up = {}           # LINKS key -> bool, once heard
+        self.last_mission = None    # (state, message, paused) last logged
+        self.last_lock = None       # (target_id, status) last logged
+        self.last_px4 = None        # (armed, nav_state, failsafe) last logged
 
         qos = qos_profile_sensor_data
         self.create_subscription(MissionState, '/mission/state', self.on_mission, 10)
         self.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1', self.on_pos, qos)
         self.create_subscription(BatteryStatus, '/fmu/out/battery_status_v1', self.on_battery, qos)
         self.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1', self.on_status, qos)
+        self.create_subscription(GimbalDeviceAttitudeStatus, '/fmu/out/gimbal_device_attitude_status',
+                                 self.on_gimbal, qos)
         self.create_subscription(TrackArray, '/perception/tracks', self.on_tracks, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Path, '/mission/path', self.on_path, latched)
         self.create_subscription(Image, image_topic, self.on_image, qos)
+        self.create_subscription(CameraInfo, camera_info_topic, self.on_camera_info, qos)
         self.create_subscription(NavSatFix, '/target/gps', self.on_gps, 10)
         self.create_subscription(String, '/sim/obstacles', self.on_obstacles, latched)
         self.create_subscription(PoseArray, '/mission/sensed_obstacles', self.on_sensed, 10)
+        self.create_subscription(Log, '/rosout', self.on_rosout, 50)
 
         self.start_cli = self.create_client(Trigger, '/mission/start')
         self.return_cli = self.create_client(Trigger, '/mission/return')
+        self.land_cli = self.create_client(Trigger, '/mission/land')
+        self.hold_cli = self.create_client(SetBool, '/mission/hold')
+        self.target_cli = self.create_client(SelectTarget, '/perception/select_target')
+        self.params_cli = self.create_client(SetParametersAtomically, '/mission_manager/set_parameters_atomically')
         self.add_obstacle_cli = self.create_client(Trigger, '/sim/obstacles/add')
         self.clear_obstacles_cli = self.create_client(Trigger, '/sim/obstacles/clear')
 
+        self.create_timer(1.0, self.watch_links)
+        self.log.add('info', 'dashboard', 'Command center started')
+
     def _update(self, key, value):
+        now = time.monotonic()
         with self.lock:
             self.state[key] = value
-            self.times[key] = time.monotonic()
+            self.times[key] = now
+            self.rates[key].tick(now)
 
     # ------------------------------------------------------------- telemetry
     def on_mission(self, m):
@@ -154,31 +284,88 @@ class DashboardNode(Node):
             'target_distance': float(m.target_distance_m),
             'target': [float(m.target_position[0]), float(m.target_position[1])],
             'path_remaining': float(m.path_remaining_m),
+            'paused': m.paused,
+            'follow_distance': finite(m.follow_distance_m, 1),
+            'follow_alt': finite(m.follow_alt_m, 1),
+            'depth_ok': m.depth_ok,
+            'home': [float(m.home_position[0]), float(m.home_position[1])],
         })
+        key = (m.state_name, m.message, m.paused)
+        if key != self.last_mission:
+            if self.last_mission is None or self.last_mission[0] != m.state_name:
+                self.log.add('state', 'mission', f'{m.state_name}: {m.message}')
+            elif self.last_mission[1] != m.message:
+                self.log.add('info', 'mission', m.message)
+            self.last_mission = key
 
     def on_pos(self, m):
         if m.xy_global:
             self.px4_origin = {'lat': float(m.ref_lat), 'lon': float(m.ref_lon), 'x': 0.0, 'y': 0.0}
+        self.heading = float(m.heading)
         self._update('vehicle', {
             'n': float(m.x), 'e': float(m.y), 'alt': float(-m.z),
-            'speed': float(np.hypot(m.vx, m.vy)), 'heading': float(m.heading),
+            'speed': float(np.hypot(m.vx, m.vy)), 'climb': float(-m.vz), 'heading': finite(m.heading),
         })
 
     def on_battery(self, m):
-        if m.connected and m.remaining >= 0.0:
-            self._update('battery', float(m.remaining))
+        if not m.connected:
+            return
+        self._update('battery', {
+            'remaining': finite(m.remaining) if m.remaining >= 0.0 else None,
+            'voltage': finite(m.voltage_v, 2) if m.voltage_v > 0.0 else None,
+            'current': finite(m.current_a, 1) if m.current_a >= 0.0 else None,
+            'time_left': finite(m.time_remaining_s, 0),
+            'warning': int(m.warning),
+        })
 
     def on_status(self, m):
-        self._update('px4', {'armed': m.arming_state == PX4_ARMED, 'nav_state': int(m.nav_state)})
+        armed = m.arming_state == PX4_ARMED
+        now = time.monotonic()
+        if armed and self.armed_since is None:
+            self.armed_since = now
+        elif not armed and self.armed_since is not None:
+            self.last_flight_s = now - self.armed_since
+            self.armed_since = None
+        self._update('px4', {'armed': armed, 'nav_state': int(m.nav_state), 'mode': nav_state_name(m.nav_state),
+                             'failsafe': bool(m.failsafe), 'preflight_ok': bool(m.pre_flight_checks_pass)})
+        key = (armed, int(m.nav_state), bool(m.failsafe))
+        if key != self.last_px4:
+            old = self.last_px4
+            if old is None or old[0] != armed:
+                self.log.add('info', 'PX4', 'Armed' if armed else 'Disarmed')
+            if old is None or old[1] != key[1]:
+                self.log.add('info', 'PX4', f'Flight mode: {nav_state_name(m.nav_state)}')
+            if key[2] and (old is None or not old[2]):
+                self.log.add('error', 'PX4', 'Failsafe active')
+            self.last_px4 = key
+
+    def on_gimbal(self, m):
+        pitch, yaw = quat_pitch_yaw_deg(m.q)
+        if not (math.isfinite(pitch) and math.isfinite(yaw)):
+            return
+        rel = yaw if self.gimbal_yaw_in_vehicle_frame else wrap_deg(yaw - math.degrees(self.heading))
+        self._update('gimbal', {'pitch': round(pitch, 1), 'yaw': round(rel, 1)})
+
+    def on_camera_info(self, m):
+        self._update('camera', {'width': int(m.width), 'height': int(m.height)})
 
     def on_tracks(self, m):
         self._update('tracks', {
             'target_id': int(m.target_id),
             'status': m.status,
+            'manual': m.status.startswith('operator locked'),
             'people': [{'id': int(t.id), 'n': float(t.position[0]), 'e': float(t.position[1]),
                         'speed': float(np.hypot(t.velocity[0], t.velocity[1])),
-                        'gps_score': float(t.gps_score), 'target': bool(t.is_target)} for t in m.tracks],
+                        'gps_score': float(t.gps_score), 'target': bool(t.is_target),
+                        'bbox': [float(v) for v in t.bbox]} for t in m.tracks],
         })
+        key = (int(m.target_id), m.status)
+        if self.last_lock is None or key[0] != self.last_lock[0]:
+            if key[0] >= 0:
+                self.log.add('good', 'perception', f'Camera lock: {m.status}')
+            elif self.last_lock is not None:
+                self.log.add('warn', 'perception', f'Camera lock lost: {m.status}')
+        self.last_lock = key
 
     def on_gps(self, m):
         origin = self.px4_origin or self.map['origin']
@@ -197,6 +384,12 @@ class DashboardNode(Node):
     def on_path(self, m):
         self._update('path', [[p.pose.position.x, p.pose.position.y] for p in m.poses])
 
+    def on_rosout(self, m):
+        level = m.level if isinstance(m.level, int) else ord(m.level)
+        if level < ROS_WARN or m.name not in LOG_NODES:
+            return
+        self.log.add('error' if level >= ROS_ERROR else 'warn', m.name.replace('_', ' '), m.msg, dedupe=True)
+
     def on_image(self, m):
         if self.camera_clients <= 0:
             return
@@ -204,7 +397,8 @@ class DashboardNode(Node):
         if now - self.last_encode < 1.0 / CAMERA_MAX_FPS:
             return
         self.last_encode = now
-        img = np.frombuffer(m.data, dtype=np.uint8).reshape(m.height, m.width, 3)
+        img = np.frombuffer(m.data, dtype=np.uint8).reshape(m.height, m.step)[:, :m.width * 3]
+        img = img.reshape(m.height, m.width, 3)
         if m.encoding == 'rgb8':
             img = img[:, :, ::-1]
         ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
@@ -214,37 +408,116 @@ class DashboardNode(Node):
                 self.jpeg_seq += 1
                 self.jpeg_cond.notify_all()
 
-    def snapshot(self):
+    def watch_links(self):
+        """Log each link going quiet and coming back (only once it has been heard)."""
+        now = time.monotonic()
         with self.lock:
-            now = time.monotonic()
+            ages = {k: now - t for k, t in self.times.items()}
+        for key, (name, limit) in LINKS.items():
+            name = name[0].upper() + name[1:]
+            if key not in ages:
+                continue
+            up = ages[key] < limit
+            was = self.link_up.get(key)
+            if was is None:
+                self.log.add('good', 'link', f'{name} connected')
+            elif was and not up:
+                self.log.add('error' if key in ('vehicle', 'mission') else 'warn', 'link', f'{name} lost')
+            elif up and not was:
+                self.log.add('good', 'link', f'{name} restored')
+            self.link_up[key] = up
+
+    def snapshot(self):
+        now = time.monotonic()
+        with self.lock:
             out = dict(self.state)
             out['age'] = {k: round(now - t, 2) for k, t in self.times.items()}
+            out['rate'] = {k: round(self.rates[k].rate(now), 1) for k in ('vehicle', 'camera', 'tracks', 'gimbal')}
+        flying = self.armed_since is not None
+        out['flight'] = {'armed': flying, 'seconds': round(now - self.armed_since if flying else self.last_flight_s)}
         return out
 
     # -------------------------------------------------------------- commands
-    def call(self, client):
+    def call(self, client, request=None, what='Mission controller'):
+        """Call a service from an HTTP thread (the main thread spins). Returns the response or an error."""
         if not client.wait_for_service(timeout_sec=1.0):
-            return False, 'Mission controller is not running'
+            return None, f'{what} is not running'
         done = threading.Event()
-        future = client.call_async(Trigger.Request())
+        future = client.call_async(request if request is not None else client.srv_type.Request())
         future.add_done_callback(lambda _: done.set())
         if not done.wait(SERVICE_TIMEOUT_S):
-            return False, 'Mission controller did not respond'
-        result = future.result()
-        return result.success, result.message
+            return None, f'{what} did not respond'
+        return future.result(), ''
+
+    def trigger(self, client, what='Mission controller'):
+        res, err = self.call(client, what=what)
+        return (res.success, res.message) if res else (False, err)
+
+    def hold(self, on):
+        res, err = self.call(self.hold_cli, SetBool.Request(data=on))
+        return (res.success, res.message) if res else (False, err)
+
+    def select_target(self, track_id):
+        res, err = self.call(self.target_cli, SelectTarget.Request(track_id=track_id), what='Perception')
+        return (res.success, res.message) if res else (False, err)
+
+    def set_follow(self, distance, alt):
+        params = []
+        if distance is not None:
+            params.append(Parameter('follow_distance_m', Parameter.Type.DOUBLE, float(distance)).to_parameter_msg())
+        if alt is not None:
+            params.append(Parameter('follow_alt_m', Parameter.Type.DOUBLE, float(alt)).to_parameter_msg())
+        if not params:
+            return False, 'Nothing to change'
+        res, err = self.call(self.params_cli, SetParametersAtomically.Request(parameters=params))
+        if res is None:
+            return False, err
+        if not res.result.successful:
+            return False, res.result.reason or 'Refused'
+        parts = ([f'distance {distance:.1f} m'] if distance is not None else []) + \
+                ([f'altitude {alt:.1f} m'] if alt is not None else [])
+        return True, 'Follow ' + ', '.join(parts)
 
     def add_obstacles(self, count):
         if not self.add_obstacle_cli.wait_for_service(timeout_sec=1.0):
             return False, 'Obstacles can only be added in simulation'
         added, message = 0, ''
         for _ in range(count):
-            ok, message = self.call(self.add_obstacle_cli)
+            ok, message = self.trigger(self.add_obstacle_cli, what='Obstacle service')
             if not ok:
                 break
             added += 1
         if added == count:
             return True, message if count == 1 else f'Added {added} obstacles'
         return False, f'Added {added} of {count}: {message}'
+
+    def command(self, path, query):
+        """Run one POST command. Returns (ok, message, label for the log or None)."""
+        if path == '/api/start':
+            return (*self.trigger(self.start_cli), 'Go')
+        if path == '/api/return':
+            return (*self.trigger(self.return_cli), 'Return home')
+        if path == '/api/land':
+            return (*self.trigger(self.land_cli), 'Land here')
+        if path == '/api/hold':
+            on = query_number(query, 'on', int)
+            if on not in (0, 1):
+                return False, 'on must be 1 or 0', None
+            return (*self.hold(bool(on)), 'Hold' if on else 'Resume')
+        if path == '/api/target':
+            track_id = query_number(query, 'id', int)
+            if track_id is None:
+                return False, 'id must be a track number, or -1', None
+            return (*self.select_target(max(track_id, -1)),
+                    'Follow by GPS' if track_id < 0 else f'Follow person #{track_id}')
+        if path == '/api/settings':
+            return (*self.set_follow(query_number(query, 'follow_distance'), query_number(query, 'follow_alt')),
+                    'Follow settings')
+        if path == '/api/obstacles/add':
+            return (*self.add_obstacles(obstacle_count(query)), None)
+        if path == '/api/obstacles/clear':
+            return (*self.trigger(self.clear_obstacles_cli, what='Obstacle service'), None)
+        return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -287,18 +560,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {'ok': False, 'message': 'Requests from other sites are not allowed'})
             return
         url = urlsplit(self.path)
-        path = url.path
-        if path == '/api/start':
-            ok, msg = self.node.call(self.node.start_cli)
-        elif path == '/api/return':
-            ok, msg = self.node.call(self.node.return_cli)
-        elif path == '/api/obstacles/add':
-            ok, msg = self.node.add_obstacles(obstacle_count(url.query))
-        elif path == '/api/obstacles/clear':
-            ok, msg = self.node.call(self.node.clear_obstacles_cli)
-        else:
+        result = self.node.command(url.path, url.query)
+        if result is None:
             self._json(404, {'ok': False, 'message': 'not found'})
             return
+        ok, msg, label = result
+        if label:
+            self.node.log.add('cmd' if ok else 'error', 'operator', f'{label}: {msg}')
         self._json(200, {'ok': ok, 'message': msg})
 
     def _events(self):
@@ -308,9 +576,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Connection', 'close')
         self.end_headers()
         self.close_connection = True
+        seq = 0  # this page has seen no log entries yet
         try:
             while True:
-                self.wfile.write(b'data: ' + json.dumps(self.node.snapshot()).encode() + b'\n\n')
+                snap = self.node.snapshot()
+                snap['log'] = self.node.log.since(seq)
+                if snap['log']:
+                    seq = snap['log'][-1]['seq']
+                self.wfile.write(b'data: ' + json.dumps(snap).encode() + b'\n\n')
                 self.wfile.flush()
                 time.sleep(EVENT_PERIOD_S)
         except (BrokenPipeError, ConnectionResetError):

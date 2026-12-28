@@ -10,6 +10,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MissionState.msg"
   "msg/Track.msg"
   "msg/TrackArray.msg"
+  "srv/SelectTarget.srv"
   DEPENDENCIES std_msgs
 )
 

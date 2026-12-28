@@ -9,7 +9,7 @@ mission_manager:
     depth_info_topic: /follow/tracking_cam/camera_info
     depth_mount: gimbal
     gimbal_yaw_in_vehicle_frame: false   # PX4 SITL reports the gimbal in the earth frame
-    camera_offset_frd: [0.0, 0.0, 0.14]  # camera from the body origin, m (forward, right, down)
+    camera_offset_frd: [0.07, 0.0, 0.14] # camera from the body origin, m (forward, right, down)
     depth_max_range_m: 10.0
 
 perception_node:
@@ -17,4 +17,9 @@ perception_node:
     image_topic: /follow/tracking_cam/image
     camera_info_topic: /follow/tracking_cam/camera_info
     gimbal_yaw_in_vehicle_frame: false
-    camera_offset_frd: [0.0, 0.0, 0.14]
+    camera_offset_frd: [0.07, 0.0, 0.14]
+
+dashboard_node:
+  ros__parameters:
+    camera_info_topic: /follow/tracking_cam/camera_info   # camera health (rate)
+    gimbal_yaw_in_vehicle_frame: false

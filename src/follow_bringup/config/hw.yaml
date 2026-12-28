@@ -15,7 +15,9 @@ mission_manager:
     # /fmu/out/gimbal_device_attitude_status: earth-frame q does not change.
     gimbal_yaw_in_vehicle_frame: false
     # MEASURE: camera optical centre from the Pixhawk (body origin), metres,
-    # forward / right / down, with the gimbal level.
+    # forward / right / down, with the gimbal at about -15 deg (cruise).
+    # tools/check_bench.py --gimbal prints a wall's or the floor's distance
+    # to compare with a tape measure.
     camera_offset_frd: [0.0, 0.0, 0.10]
     # Depth beyond this is ignored. It also sets the speed limit near
     # obstacles: 8 m gives about 3.4 m/s (0.5 s reaction, 2.5 m/s^2 braking,
@@ -40,6 +42,11 @@ perception_node:
 command_node:
   ros__parameters:
     target_system: 1             # PX4 MAV_SYS_ID
+
+dashboard_node:
+  ros__parameters:
+    camera_info_topic: /follow/rs/color/camera_info   # camera health (rate)
+    gimbal_yaw_in_vehicle_frame: false   # same as above
 
 # Bench check of the camera pose chain (not started by hw.launch.py):
 #   ros2 run follow_sim depth_cloud --ros-args --params-file <this file>

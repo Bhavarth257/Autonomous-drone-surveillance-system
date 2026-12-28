@@ -93,12 +93,19 @@ Open **http://localhost:8080**. If **Go** answers "no target position", percepti
 
 ```text
 Go                take off and go to the person
-Return home       fly back and land
+Hold / Resume     stop where it is (the camera keeps watching the person) / carry on
+Return home       fly back, check the pad is clear, and land
+Land here         land straight down where it is now (click twice to confirm)
+Follow            click a person in the camera, on the map or in the list to follow them
+                  instead of the GPS match; "Back to GPS choice" hands back
+Follow settings   follow distance (3-25 m) and height (3-40 m), also in flight
 Add obstacle      drop one random obstacle into the simulation, without telling the drone
-Add 5             the same, five at once
+Add 5             the same, five at once (the obstacle buttons appear only in simulation)
 Clear obstacles   remove them; the drone forgets what it saw within 30 s
 Follow view       zoom the map onto the drone
 ```
+
+Under the buttons, a health strip shows each link at a glance: PX4 (rate, flight mode, armed, failsafe), the mission controller, camera and detector rates, the depth camera, the person's GPS and the camera lock. The event log records state changes, operator commands, lock changes, links lost and restored, and warnings from the stack's nodes.
 
 Add obstacles after Go to put them on the drone's route. Before Go there is no route yet, so they land almost at random.
 
@@ -109,6 +116,10 @@ Without the dashboard:
 ```bash
 ros2 service call /mission/start std_srvs/srv/Trigger
 ros2 service call /mission/return std_srvs/srv/Trigger
+ros2 service call /mission/hold std_srvs/srv/SetBool "{data: true}"     # false resumes
+ros2 service call /mission/land std_srvs/srv/Trigger
+ros2 service call /perception/select_target follow_msgs/srv/SelectTarget "{track_id: 3}"   # -1: back to GPS
+ros2 param set /mission_manager follow_distance_m 8.0
 ros2 topic echo /mission/state --field state_name
 ```
 
@@ -370,7 +381,10 @@ Unit tests:
 python3 -m pytest src/follow_sim/test src/follow_dashboard/test
 ~/.venvs/follow_perception/bin/python -m pytest src/follow_perception/test
 colcon test --packages-select follow_mission
+python3 -m pytest tools/test
 ```
+
+Bench test of the drone, props off: `tools/check_bench.py`, described in [`follow_bringup`](src/follow_bringup/README.md#on-the-drone-props-off-the-bench-test). It also runs against PX4 SITL.
 
 Live checks need the simulation running. **Close `human_teleop` first**, or launch with `teleop:=false`.
 

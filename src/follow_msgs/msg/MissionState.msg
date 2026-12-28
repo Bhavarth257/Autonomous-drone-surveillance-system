@@ -32,5 +32,14 @@ float32 setpoint_yaw
 uint16 path_points
 float32 path_remaining_m
 
+# Operator controls and live settings
+bool paused                    # holding position on operator request (/mission/hold)
+float32 follow_distance_m      # current follow_distance_m parameter
+float32 follow_alt_m           # current follow_alt_m parameter
+
+# Health
+bool depth_ok                  # depth frames are being placed in the map (always true with depth off)
+float32[2] home_position       # north, east of the pad (NED)
+
 # Human-readable reason for the last transition
 string message

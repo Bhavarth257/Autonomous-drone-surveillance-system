@@ -15,6 +15,11 @@ A lock needs one clear winner, proven by the displacement test too: being
 the only person near the fix is not evidence. It is never guessed. Once locked, the lock
 follows the track, and is dropped if the track disappears or stops agreeing
 with the GPS. Appearance only ever vetoes a candidate on re-acquisition.
+
+The operator can pick a track instead (select): that lock ignores the GPS
+and holds until the track is lost or the operator hands back (release).
+Either way the selector then goes back to matching the GPS, looking for
+the person the operator picked.
 """
 import numpy as np
 
@@ -52,6 +57,8 @@ class TargetSelector:
         self.gps_vel = np.zeros(2)
         self.last_rx = None      # time of the latest fix, even a held-out one
         self.jump_since = None   # when the current run of held-out fixes began
+        self.manual = False      # target chosen by the operator, not by the GPS
+        self.gps_template = None # appearance from the GPS lock, kept while the operator overrides
         self._bad_evals = 0
 
     # ------------------------------------------------------------------ GPS
@@ -151,13 +158,50 @@ class TargetSelector:
         if tr is None:
             self.unlock('target track lost')
             return
+        if self.manual:
+            return  # the operator overrode the GPS: only losing the track ends it
         self._bad_evals = self._bad_evals + 1 if (tr.gps_score or 0.0) > UNLOCK_SCORE else 0
         if self._bad_evals >= UNLOCK_EVALS:
             self.unlock(f'track {tr.id} stopped matching GPS')
 
     def unlock(self, why):
+        was_manual = self.manual
+        if was_manual:
+            why = "operator's choice lost: " + why
         self.target_id = -1
+        self.manual = False
         self.status = why
+        if was_manual:
+            # Back to matching the GPS: look for the person the GPS lock enrolled.
+            self.template = self.gps_template
+
+    # ------------------------------------------------------------- operator
+    def select(self, track_id, tracker):
+        """Lock onto a confirmed track on the operator's word. Returns (ok, message)."""
+        tr = tracker.get(track_id)
+        if tr is None or tr not in tracker.confirmed():
+            return False, f'no track {track_id} in view'
+        if not self.manual:
+            self.gps_template = self.template
+        self.target_id = tr.id
+        self.manual = True
+        self._bad_evals = 0
+        # The operator says this is the person: re-acquisition must look like them.
+        self.template = tr.appearance
+        self.status = f'operator locked track {tr.id}'
+        return True, self.status
+
+    def release(self):
+        """Hand target choice back to the GPS match. Returns (ok, message)."""
+        if not self.manual:
+            return True, 'already following the GPS match'
+        self.target_id = -1
+        self.manual = False
+        self._bad_evals = 0
+        # Look for the person the GPS lock enrolled, not the one the operator picked.
+        self.template = self.gps_template
+        self.status = 'automatic: matching the GPS'
+        return True, self.status
 
     def after_tracking(self, tracker):
         """Call after every tracker update: notices a lost track immediately."""

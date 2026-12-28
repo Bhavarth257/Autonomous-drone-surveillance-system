@@ -3,25 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Drone Dashboard</title>
+<title>Drone Command Center</title>
 <style>
   :root {
     color-scheme: light;
-    --plane: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --muted: #6b6a65;
+    --plane: #f9f9f7; --surface: #fcfcfb; --surface-2: #f3f3f0; --ink: #0b0b0b; --ink-2: #52514e; --muted: #6b6a65;
     --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,.10);
     --building: #dcdbd4; --building-text: #52514e;
     --drone: #2a78d6; --target: #eb6834; --person: #1baf7a; --gps: #b0450f; --obstacle: #b52a9d; --sensed: #d03b3b;
-    --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
+    --good: #0b8a0b; --warning: #b77f00; --serious: #c75a2e; --critical: #d03b3b;
+    --good-bg: rgba(12,163,12,.10); --warning-bg: rgba(250,178,25,.16); --critical-bg: rgba(208,59,59,.12);
     --space-1: .25rem; --space-2: .5rem; --space-3: .75rem; --space-4: 1rem;
     --radius: 4px;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
-      --plane: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #a09f98;
+      --plane: #0d0d0d; --surface: #1a1a19; --surface-2: #232321; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #a09f98;
       --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,.10);
       --building: #33332f; --building-text: #c3c2b7;
       --drone: #3987e5; --target: #d95926; --person: #199e70; --gps: #ff9a64; --obstacle: #e276cf; --sensed: #ec6b6b;
+      --good: #3ccf3c; --warning: #fab219; --serious: #ec835a; --critical: #ff6b6b;
+      --good-bg: rgba(60,207,60,.12); --warning-bg: rgba(250,178,25,.14); --critical-bg: rgba(255,107,107,.14);
     }
   }
   * { box-sizing: border-box; }
@@ -32,96 +35,169 @@
   }
   h1, h2 { margin: 0; font-weight: 600; }
   h2 { font-size: .8125rem; color: var(--ink-2); }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
   #banner {
     display: none; padding: var(--space-2) var(--space-4);
     background: var(--critical); color: #fff; font-weight: 600;
   }
   #banner.on { display: block; }
+  #banner.warn { background: var(--warning); color: #111; }
 
+  /* ---------------------------------------------------------------- header */
   header {
-    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4);
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4);
     padding: var(--space-3) var(--space-4);
     background: var(--surface); border-bottom: 1px solid var(--border);
   }
   #stage-wrap { flex: 1 1 18rem; min-width: 0; }
-  #stage-row { display: flex; align-items: center; gap: var(--space-2); }
+  #stage-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
   #stage-icon { width: 12px; height: 12px; flex: none; }
   #stage { font-size: 1.5rem; font-weight: 700; letter-spacing: .01em; }
+  #paused-badge {
+    display: none; font-size: .75rem; font-weight: 700; letter-spacing: .06em;
+    padding: 2px var(--space-2); border-radius: var(--radius); background: var(--warning); color: #111;
+  }
+  #paused-badge.on { display: inline-block; }
   #reason { color: var(--ink-2); overflow-wrap: anywhere; }
-  .actions { display: flex; align-items: center; gap: var(--space-2); }
-  #action-msg { color: var(--ink-2); max-width: 22rem; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  #action-msg { color: var(--ink-2); max-width: 24rem; }
   #action-msg.error { color: var(--critical); font-weight: 600; }
   button {
     font: inherit; font-weight: 600; padding: var(--space-2) var(--space-4);
     border-radius: var(--radius); border: 1px solid var(--axis);
     background: var(--surface); color: var(--ink); cursor: pointer; min-height: 40px;
   }
-  button:focus-visible { outline: 2px solid var(--drone); outline-offset: 2px; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--drone); outline-offset: 2px; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   #go { background: var(--drone); border-color: var(--drone); color: #fff; }
+  #hold { border-color: var(--warning); }
+  #hold[aria-pressed="true"] { background: var(--warning); color: #111; }
   #ret { border-color: var(--critical); color: var(--critical); }
+  #land { background: var(--critical); border-color: var(--critical); color: #fff; }
+  #land.confirm { outline: 3px solid var(--critical); outline-offset: 2px; }
 
+  /* ----------------------------------------------------------- health strip */
+  #health {
+    display: flex; flex-wrap: wrap; gap: var(--space-2);
+    padding: var(--space-2) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .chip {
+    display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0;
+    padding: var(--space-1) var(--space-3); border-radius: 999px; border: 1px solid var(--border);
+    background: var(--surface-2); font-size: .8125rem; white-space: nowrap;
+  }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .chip .name { color: var(--ink-2); }
+  .chip b { font-weight: 600; }
+  .chip.ok { background: var(--good-bg); } .chip.ok .dot { background: var(--good); }
+  .chip.warn { background: var(--warning-bg); } .chip.warn .dot { background: var(--warning); }
+  .chip.bad { background: var(--critical-bg); border-color: var(--critical); } .chip.bad .dot { background: var(--critical); }
+
+  /* ------------------------------------------------------------------ main */
   main {
-    display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr);
+    display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(360px, 1fr);
     gap: var(--space-3); padding: var(--space-3);
   }
   .panel {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: var(--space-3);
+    padding: var(--space-3); min-width: 0;
   }
   .panel > h2 { margin-bottom: var(--space-2); }
   .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
   .tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  button.small { min-height: 32px; padding: var(--space-1) var(--space-3); font-weight: 500; }
+  button.small { min-height: 30px; padding: var(--space-1) var(--space-3); font-weight: 500; }
   button.small[aria-pressed="true"] { background: var(--ink); color: var(--plane); border-color: var(--ink); }
   .column { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+  .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); }
+  .hint { color: var(--muted); font-size: .8125rem; font-weight: 400; }
 
-  #map-svg { display: block; width: 100%; height: min(70vh, 620px); }
+  #map-svg { display: block; width: 100%; height: min(62vh, 600px); }
+  #map-svg .pickable { cursor: pointer; }
   .legend {
-    display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-2);
+    display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin-top: var(--space-2);
     color: var(--ink-2); font-size: .8125rem;
   }
   .legend span { display: inline-flex; align-items: center; gap: var(--space-1); }
   .legend svg { width: 14px; height: 14px; }
 
-  #camera-box { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: var(--radius); overflow: hidden; }
+  /* ---------------------------------------------------------------- camera */
+  #camera-box { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: var(--radius); overflow: hidden; cursor: crosshair; }
   #camera { width: 100%; height: 100%; object-fit: contain; display: block; }
   #camera-empty {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    color: #c3c2b7; padding: var(--space-4); text-align: center;
+    color: #c3c2b7; padding: var(--space-4); text-align: center; cursor: default;
   }
+  .overlay {
+    position: absolute; padding: 2px var(--space-2); border-radius: var(--radius);
+    background: rgba(0,0,0,.6); color: #f0efec; font-size: .75rem; pointer-events: none;
+  }
+  #gimbal-ov { left: var(--space-2); bottom: var(--space-2); }
+  #rate-ov { right: var(--space-2); bottom: var(--space-2); }
+  #lockbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  #lock-text b { font-weight: 700; }
 
-  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+  /* ------------------------------------------------------------- telemetry */
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3) var(--space-2); }
   .tile { min-width: 0; }
-  .tile .value { font-size: 1.375rem; font-weight: 700; }
+  .tile .value { font-size: 1.25rem; font-weight: 700; white-space: nowrap; }
   .tile .unit { font-size: .8125rem; color: var(--ink-2); font-weight: 400; }
-  .tile .label { font-size: .8125rem; color: var(--ink-2); }
-  #source { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--grid); color: var(--ink-2); }
-  #source b { color: var(--ink); }
-  #gps-line { margin-top: var(--space-1); color: var(--ink-2); overflow-wrap: anywhere; }
+  .tile .label { font-size: .75rem; color: var(--ink-2); }
+  .tile.warn .value { color: var(--warning); }
+  .tile.bad .value { color: var(--critical); }
+  #gps-line { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--grid); color: var(--ink-2); overflow-wrap: anywhere; }
   #gps-line b { color: var(--ink); }
 
+  /* -------------------------------------------------------------- settings */
+  .setting { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr) 5.5rem; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
+  .setting label { color: var(--ink-2); }
+  .setting input[type=range] { width: 100%; accent-color: var(--drone); }
+  .setting input[type=number] {
+    width: 100%; font: inherit; padding: var(--space-1) var(--space-2); border-radius: var(--radius);
+    border: 1px solid var(--axis); background: var(--surface); color: var(--ink);
+  }
+  .setting-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+  #settings-now { color: var(--muted); font-size: .8125rem; }
+
+  /* ---------------------------------------------------------------- tables */
   table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
   th { text-align: left; font-weight: 600; color: var(--ink-2); }
-  th, td { padding: var(--space-1) var(--space-2) var(--space-1) 0; border-bottom: 1px solid var(--grid); }
+  th, td { padding: var(--space-1) var(--space-2) var(--space-1) 0; border-bottom: 1px solid var(--grid); vertical-align: middle; }
   td.num, th.num { text-align: right; }
+  tr.is-target td { font-weight: 700; }
   .empty { color: var(--ink-2); padding: var(--space-2) 0; }
 
   #chart-wrap { position: relative; }
-  #chart { display: block; width: 100%; height: 110px; }
+  #chart { display: block; width: 100%; height: 120px; }
   #tip {
     position: absolute; pointer-events: none; display: none;
     background: var(--ink); color: var(--plane); padding: 2px var(--space-2);
     border-radius: var(--radius); font-size: .75rem; white-space: nowrap;
   }
 
-  @media (max-width: 900px) {
+  /* ------------------------------------------------------------- event log */
+  #log { height: 260px; overflow-y: auto; margin: 0; padding: 0; list-style: none; font-size: .8125rem; }
+  #log li { display: grid; grid-template-columns: 4.6rem 6.5rem minmax(0, 1fr); gap: var(--space-2); padding: 3px 0; border-bottom: 1px solid var(--grid); }
+  #log .time { color: var(--muted); }
+  #log .src { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #log .text { overflow-wrap: anywhere; }
+  #log li.warn .text { color: var(--warning); }
+  #log li.error .text { color: var(--critical); font-weight: 600; }
+  #log li.cmd .text { font-weight: 600; }
+  #log li.state .text { font-weight: 600; color: var(--drone); }
+  #log li.good .text { color: var(--good); }
+  #log.only-warn li:not(.warn):not(.error) { display: none; }
+
+  @media (max-width: 1100px) {
     main { grid-template-columns: minmax(0, 1fr); }
     #map-svg { height: 55vh; }
   }
-  @media (max-width: 420px) {
+  @media (max-width: 640px) {
     .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .row2 { grid-template-columns: minmax(0, 1fr); }
   }
 </style>
 </head>
@@ -133,72 +209,121 @@
     <div id="stage-row">
       <svg id="stage-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="6" id="stage-dot"/></svg>
       <h1 id="stage" aria-live="polite">Connecting…</h1>
+      <span id="paused-badge">HOLDING</span>
     </div>
     <div id="reason"></div>
   </div>
   <div class="actions">
     <span id="action-msg" role="status"></span>
-    <button id="go" disabled>Go</button>
-    <button id="ret" disabled>Return home</button>
+    <button id="go" disabled title="Take off and fly to the person">Go</button>
+    <button id="hold" disabled aria-pressed="false" title="Stop where it is and keep watching the person">Hold</button>
+    <button id="ret" disabled title="Fly back, check the pad is clear, land">Return home</button>
+    <button id="land" disabled title="Land straight down where it is now (asks to confirm)">Land here</button>
   </div>
 </header>
 
+<div id="health" aria-label="System health"></div>
+
 <main>
-  <section class="panel" aria-labelledby="map-h">
-    <div class="panel-head">
-      <h2 id="map-h">Map</h2>
-      <div class="tools">
-        <button id="obs-add" class="small" title="Adds a random obstacle to the simulation. The drone is not told where it is.">Add obstacle</button>
-        <button id="obs-add5" class="small" title="Adds five random obstacles to the simulation.">Add 5</button>
-        <button id="obs-clear" class="small">Clear obstacles</button>
-        <button id="zoom" class="small" aria-pressed="false">Follow view</button>
+  <div class="column">
+    <section class="panel" aria-labelledby="map-h">
+      <div class="panel-head">
+        <h2 id="map-h">Map <span class="hint">· click a person to follow them</span></h2>
+        <div class="tools">
+          <span id="sim-tools" class="tools" hidden>
+            <button id="obs-add" class="small" title="Adds a random obstacle to the simulation. The drone is not told where it is.">Add obstacle</button>
+            <button id="obs-add5" class="small" title="Adds five random obstacles to the simulation.">Add 5</button>
+            <button id="obs-clear" class="small">Clear obstacles</button>
+          </span>
+          <button id="zoom" class="small" aria-pressed="false">Follow view</button>
+        </div>
       </div>
+      <svg id="map-svg" role="img" aria-label="Top-down map of the buildings, the drone, its route and the people the camera can see. North is up."></svg>
+      <div class="legend">
+        <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 5 5 0 2-5 5Z" fill="var(--drone)"/></svg>Drone</span>
+        <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 6 0 0 6-6 0Z" fill="var(--target)"/></svg>Target</span>
+        <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="5" fill="var(--person)"/></svg>Other person</span>
+        <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="5" fill="none" stroke="var(--gps)" stroke-width="1.5"/><circle r="1.8" fill="var(--gps)"/></svg>Person's GPS</span>
+        <span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M0 6H12" stroke="var(--drone)" stroke-width="2" stroke-dasharray="3 2"/></svg>Planned route</span>
+        <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4.5" fill="none" stroke="var(--obstacle)" stroke-width="2"/></svg>Added obstacle</span>
+        <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><rect x="-4" y="-4" width="8" height="8" fill="var(--sensed)"/></svg>Seen by depth camera</span>
+        <span><svg viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" fill="var(--building)"/></svg>Building (height)</span>
+        <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><rect x="-5" y="-5" width="10" height="10" fill="none" stroke="var(--ink-2)" stroke-width="1.5"/></svg>Home pad</span>
+      </div>
+    </section>
+
+    <div class="row2">
+      <section class="panel" aria-labelledby="people-h">
+        <h2 id="people-h">People in view</h2>
+        <div id="people"></div>
+      </section>
+      <section class="panel" aria-labelledby="dist-h">
+        <h2 id="dist-h">Distance to target, 2 min (m) <span class="hint">· dashed: follow distance</span></h2>
+        <div id="chart-wrap">
+          <svg id="chart" role="img" aria-label="Line chart of distance to the target over the last two minutes, with the follow distance marked."></svg>
+          <div id="tip"></div>
+        </div>
+      </section>
     </div>
-    <svg id="map-svg" role="img" aria-label="Top-down map of the buildings, the drone, its route and the people the camera can see. North is up."></svg>
-    <div class="legend">
-      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 5 5 0 2-5 5Z" fill="var(--drone)"/></svg>Drone</span>
-      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-6 6 0 0 6-6 0Z" fill="var(--target)"/></svg>Target</span>
-      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="5" fill="var(--person)"/></svg>Other person</span>
-      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="5" fill="none" stroke="var(--gps)" stroke-width="1.5"/><circle r="1.8" fill="var(--gps)"/></svg>Person's GPS</span>
-      <span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M0 6H12" stroke="var(--drone)" stroke-width="2" stroke-dasharray="3 2"/></svg>Planned route</span>
-      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4.5" fill="none" stroke="var(--obstacle)" stroke-width="2"/></svg>Added obstacle</span>
-      <span><svg viewBox="-6 -6 12 12" aria-hidden="true"><rect x="-4" y="-4" width="8" height="8" fill="var(--sensed)"/></svg>Seen by depth camera</span>
-      <span><svg viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" fill="var(--building)"/></svg>Building (height)</span>
-    </div>
-  </section>
+  </div>
 
   <div class="column">
     <section class="panel" aria-labelledby="cam-h">
-      <h2 id="cam-h">Camera</h2>
+      <h2 id="cam-h">Camera <span class="hint">· click a person to follow them</span></h2>
       <div id="camera-box">
-        <img id="camera" alt="Live view from the drone's gimbal camera, with boxes around detected people">
+        <img id="camera" alt="Live view from the drone's gimbal camera, with boxes around detected people. Click a person to follow them.">
         <div id="camera-empty">Waiting for the camera…</div>
+        <div id="gimbal-ov" class="overlay">Gimbal –</div>
+        <div id="rate-ov" class="overlay"></div>
+      </div>
+      <div id="lockbar">
+        <span id="lock-text"></span>
+        <button id="auto" class="small" hidden title="Let the GPS match decide who to follow again">Back to GPS choice</button>
       </div>
     </section>
 
     <section class="panel" aria-labelledby="tele-h">
       <h2 id="tele-h">Telemetry</h2>
       <div class="tiles">
-        <div class="tile"><div class="value" id="t-batt">–</div><div class="label">Battery</div></div>
-        <div class="tile"><div class="value"><span id="t-alt">–</span> <span class="unit">m</span></div><div class="label">Altitude</div></div>
+        <div class="tile" id="tile-batt"><div class="value" id="t-batt">–</div><div class="label">Battery <span id="t-volt"></span></div></div>
+        <div class="tile"><div class="value" id="t-left">–</div><div class="label">Battery time left</div></div>
+        <div class="tile"><div class="value" id="t-flight">–</div><div class="label">Flight time</div></div>
+        <div class="tile"><div class="value" id="t-heading">–</div><div class="label">Heading</div></div>
+        <div class="tile"><div class="value"><span id="t-alt">–</span> <span class="unit">m</span></div><div class="label">Altitude <span id="t-climb"></span></div></div>
         <div class="tile"><div class="value"><span id="t-speed">–</span> <span class="unit">m/s</span></div><div class="label">Ground speed</div></div>
         <div class="tile"><div class="value"><span id="t-dist">–</span> <span class="unit">m</span></div><div class="label">To target</div></div>
+        <div class="tile"><div class="value"><span id="t-home">–</span> <span class="unit">m</span></div><div class="label">To home</div></div>
       </div>
-      <div id="source"></div>
       <div id="gps-line"></div>
     </section>
 
-    <section class="panel" aria-labelledby="dist-h">
-      <h2 id="dist-h">Distance to target, last 2 minutes (m) <span style="font-weight:400">· dashed: 6 m follow distance</span></h2>
-      <div id="chart-wrap">
-        <svg id="chart" role="img" aria-label="Line chart of distance to the target over the last two minutes, with the 6 metre follow distance marked."></svg>
-        <div id="tip"></div>
+    <section class="panel" aria-labelledby="set-h">
+      <h2 id="set-h">Follow settings <span class="hint">· apply any time, also in flight</span></h2>
+      <div class="setting">
+        <label for="dist-range">Distance</label>
+        <input id="dist-range" type="range" min="3" max="25" step="0.5" aria-label="Follow distance">
+        <input id="dist-num" type="number" min="3" max="25" step="0.5" aria-label="Follow distance in metres">
+      </div>
+      <div class="setting">
+        <label for="alt-range">Height above</label>
+        <input id="alt-range" type="range" min="3" max="40" step="0.5" aria-label="Follow height">
+        <input id="alt-num" type="number" min="3" max="40" step="0.5" aria-label="Follow height in metres">
+      </div>
+      <div class="setting-foot">
+        <span id="settings-now">Current: –</span>
+        <span class="tools">
+          <button id="set-reset" class="small" disabled>Undo</button>
+          <button id="set-apply" class="small" disabled>Apply</button>
+        </span>
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="people-h">
-      <h2 id="people-h">People in view</h2>
-      <div id="people"></div>
+    <section class="panel" aria-labelledby="log-h">
+      <div class="panel-head">
+        <h2 id="log-h">Event log</h2>
+        <button id="log-filter" class="small" aria-pressed="false">Warnings only</button>
+      </div>
+      <ol id="log" aria-live="polite" aria-relevant="additions"></ol>
     </section>
   </div>
 </main>
@@ -213,9 +338,22 @@ const el = (name, attrs = {}, parent) => {
   if (parent) parent.appendChild(e);
   return e;
 };
+const html = (tag, attrs = {}, text) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
 const fmt = (v, d = 1) => (v === undefined || v === null || !isFinite(v)) ? '–' : v.toFixed(d);
+const clock = s => {
+  if (s === null || s === undefined || !isFinite(s)) return '–';
+  s = Math.max(0, Math.round(s));
+  const m = Math.floor(s / 60), r = s % 60;
+  return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+                 : `${m}:${String(r).padStart(2, '0')}`;
+};
 const STALE_S = 2.0;
-const FOLLOW_M = 6;
+const PERCEPTION_MIN_HZ = 6;
 
 // Stage -> status colour. Always shown with the stage name, never colour alone.
 const STAGE_STATUS = {
@@ -223,7 +361,13 @@ const STAGE_STATUS = {
   FOLLOW: 'good', ORBIT: 'good', LOST: 'serious', SEARCH: 'serious',
   RETURN: 'drone', LANDING: 'drone',
 };
-const AIRBORNE = ['TAKEOFF', 'TRANSIT', 'ACQUIRE', 'FOLLOW', 'ORBIT', 'LOST', 'SEARCH'];
+const AIRBORNE = ['TRANSIT', 'ACQUIRE', 'FOLLOW', 'ORBIT', 'LOST', 'SEARCH', 'RETURN'];
+const FLYING = ['TAKEOFF', ...AIRBORNE];
+
+let S = {};          // latest snapshot
+let connected = false;
+
+function fresh(s, key, limit = STALE_S) { return s.age && s.age[key] !== undefined && s.age[key] < limit; }
 
 // ---------------------------------------------------------------- commands
 async function command(path, label) {
@@ -235,24 +379,55 @@ async function command(path, label) {
     const body = await r.json();
     msg.textContent = body.message;
     if (!body.ok) msg.className = 'error';
+    return body.ok;
   } catch (e) {
     msg.textContent = 'Could not reach the dashboard server';
     msg.className = 'error';
+    return false;
   }
 }
 $('go').addEventListener('click', () => command('/api/start', 'Starting'));
 $('ret').addEventListener('click', () => command('/api/return', 'Returning'));
+$('hold').addEventListener('click', () => {
+  const paused = S.mission && S.mission.paused;
+  command(`/api/hold?on=${paused ? 0 : 1}`, paused ? 'Resuming' : 'Holding');
+});
+// Land here asks twice: it comes down wherever it is.
+let landArmed = null;
+$('land').addEventListener('click', () => {
+  const b = $('land');
+  if (!landArmed) {
+    b.classList.add('confirm');
+    b.textContent = 'Confirm: land here';
+    landArmed = setTimeout(resetLand, 4000);
+    return;
+  }
+  resetLand();
+  command('/api/land', 'Landing');
+});
+function resetLand() {
+  clearTimeout(landArmed);
+  landArmed = null;
+  $('land').classList.remove('confirm');
+  $('land').textContent = 'Land here';
+}
 $('obs-add').addEventListener('click', () => command('/api/obstacles/add?count=1', 'Adding obstacle'));
 $('obs-add5').addEventListener('click', () => command('/api/obstacles/add?count=5', 'Adding obstacles'));
 $('obs-clear').addEventListener('click', () => command('/api/obstacles/clear', 'Clearing obstacles'));
+$('auto').addEventListener('click', () => command('/api/target?id=-1', 'Handing back to GPS'));
+const followPerson = id => command(`/api/target?id=${id}`, `Following person #${id}`);
 
 // ------------------------------------------------------------------- map
-const map = { svg: $('map-svg'), layer: null, base: null, bounds: null, zoom: false, view: null, k: 1, labels: null };
+const map = { svg: $('map-svg'), layer: null, base: null, bounds: null, zoom: false, view: null, k: 1, labels: null, staticPad: null };
 const FOLLOW_VIEW_HALF_M = 30;
 $('zoom').addEventListener('click', e => {
   map.zoom = !map.zoom;
   e.currentTarget.setAttribute('aria-pressed', String(map.zoom));
   if (!map.zoom) fitMap();
+});
+map.svg.addEventListener('click', e => {
+  const p = e.target.closest('[data-person]');
+  if (p) followPerson(Number(p.dataset.person));
 });
 
 function drawBase(m) {
@@ -273,10 +448,6 @@ function drawBase(m) {
     }, g);
     t.textContent = b.h + ' m';
   }
-  const s = m.pad.size;
-  el('rect', { x: m.pad.e - s / 2, y: -m.pad.n - s / 2, width: s, height: s, fill: 'none', stroke: 'var(--ink-2)', 'stroke-width': 0.6 }, g);
-  const pad = el('text', { x: m.pad.e, y: -m.pad.n + s / 2 + 6, 'text-anchor': 'middle', fill: 'var(--ink-2)' }, g);
-  pad.textContent = 'Pad';
   map.layer = el('g', {}, map.svg);
   fitMap();
 }
@@ -305,7 +476,7 @@ function includeInMap(n, e) {
 
 function drawMap(s) {
   if (!map.layer) return;
-  const v = s.vehicle;
+  const v = fresh(s, 'vehicle') ? s.vehicle : null;
   if (map.zoom && v) {
     const h = FOLLOW_VIEW_HALF_M;
     setView(v.e - h, v.n + h, 2 * h, 2 * h);
@@ -313,16 +484,22 @@ function drawMap(s) {
   const k = map.k;
   map.layer.replaceChildren();
   const g = map.layer;
+  const text = (x, y, content, size, attrs = {}) => {
+    const t = el('text', { x, y, 'font-size': size * k, ...attrs }, g);
+    t.textContent = content;
+  };
+  // Home pad: where the mission controller will land (PX4 home), else the map's pad.
+  const home = s.mission && fresh(s, 'mission') ? { n: s.mission.home[0], e: s.mission.home[1] } : map.base.pad;
+  const ps = map.base.pad.size;
+  el('rect', { x: home.e - ps / 2, y: -home.n - ps / 2, width: ps, height: ps, fill: 'none', stroke: 'var(--ink-2)', 'stroke-width': 0.6 * k }, g);
+  text(home.e, -home.n + ps / 2 + 6 * k, 'Home', 4.5, { 'text-anchor': 'middle', fill: 'var(--ink-2)' });
+
   if (s.path && s.path.length > 1) {
     el('polyline', {
       points: s.path.map(([n, e]) => `${e},${-n}`).join(' '), fill: 'none',
       stroke: 'var(--drone)', 'stroke-width': 1 * k, 'stroke-dasharray': `${3 * k} ${2 * k}`,
     }, g);
   }
-  const text = (x, y, content, size, attrs = {}) => {
-    const t = el('text', { x, y, 'font-size': size * k, ...attrs }, g);
-    t.textContent = content;
-  };
   for (const [n, e] of (fresh(s, 'sensed') ? s.sensed : [])) {
     el('rect', { x: e - 1, y: -n - 1, width: 2, height: 2, fill: 'var(--sensed)', opacity: 0.75 }, g);
   }
@@ -336,7 +513,7 @@ function drawMap(s) {
       el('circle', { cx: o.e, cy: -o.n, r: o.radius, ...attrs }, g);
     }
   }
-  if (fresh(s, 'gps')) {
+  if (fresh(s, 'gps', 5)) {
     const p = s.gps;
     includeInMap(p.n, p.e);
     el('circle', { cx: p.e, cy: -p.n, r: Math.max(p.accuracy, 2 * k), fill: 'var(--gps)', 'fill-opacity': 0.15, stroke: 'var(--gps)', 'stroke-width': 0.8 * k }, g);
@@ -351,17 +528,23 @@ function drawMap(s) {
         transform: `translate(${p.e} ${-p.n}) scale(${k})`,
       }, g);
       // Above the marker: people stand beside the target far more than above it.
-      text(p.e, -p.n - 7 * k, 'Target', 5.5, { 'text-anchor': 'middle', 'font-weight': 700, fill: 'var(--ink)' });
+      text(p.e, -p.n - 7 * k, s.tracks.manual ? 'Target (yours)' : 'Target', 5.5, { 'text-anchor': 'middle', 'font-weight': 700, fill: 'var(--ink)' });
     } else {
-      el('circle', { cx: p.e, cy: -p.n, r: 2.6 * k, fill: 'var(--person)', stroke: 'var(--surface)', 'stroke-width': 0.6 * k }, g);
-      text(p.e + 4 * k, -p.n, '#' + p.id, 4.5, { fill: 'var(--ink-2)', 'dominant-baseline': 'middle' });
+      const c = el('circle', { cx: p.e, cy: -p.n, r: 3.2 * k, fill: 'var(--person)', stroke: 'var(--surface)', 'stroke-width': 0.6 * k, class: 'pickable', 'data-person': p.id }, g);
+      el('title', {}, c).textContent = `Follow person #${p.id}`;
+      text(p.e + 4.5 * k, -p.n, '#' + p.id, 4.5, { fill: 'var(--ink-2)', 'dominant-baseline': 'middle' });
     }
   }
   if (v) {
     includeInMap(v.n, v.e);
+    if (s.mission && fresh(s, 'mission') && FLYING.includes(s.mission.state) && s.mission.target_valid && s.mission.follow_distance) {
+      // Follow ring around the target
+      const [tn, te] = s.mission.target;
+      el('circle', { cx: te, cy: -tn, r: s.mission.follow_distance, fill: 'none', stroke: 'var(--target)', 'stroke-width': 0.6 * k, 'stroke-dasharray': `${2 * k} ${2 * k}`, opacity: 0.7 }, g);
+    }
     el('path', {
       d: 'M0-6 4.5 5 0 2.5-4.5 5Z', fill: 'var(--drone)', stroke: 'var(--surface)', 'stroke-width': 0.8,
-      transform: `translate(${v.e} ${-v.n}) rotate(${v.heading * 180 / Math.PI}) scale(${k})`,
+      transform: `translate(${v.e} ${-v.n}) rotate(${(v.heading || 0) * 180 / Math.PI}) scale(${k})`,
     }, g);
   }
   // Scale bar and north, bottom-left of the current view
@@ -373,33 +556,271 @@ function drawMap(s) {
   text(x + bar + 10 * k, y, '\u2191 N', 5, { 'font-weight': 700, fill: 'var(--ink-2)' });
 }
 
+// ---------------------------------------------------------------- camera
+const cam = $('camera');
+cam.addEventListener('load', () => { $('camera-empty').style.display = 'none'; });
+cam.addEventListener('error', () => { $('camera-empty').style.display = 'flex'; });
+// An endless stream would otherwise hold the page in "loading" forever.
+window.addEventListener('load', () => { cam.src = '/camera.mjpg'; });
+
+// Click -> image pixel (the image is letterboxed by object-fit: contain) -> the person whose box it is in.
+function personAt(clientX, clientY) {
+  const people = S.tracks && fresh(S, 'tracks') ? S.tracks.people : [];
+  if (!people.length || !cam.naturalWidth) return null;
+  const r = cam.getBoundingClientRect();
+  const scale = Math.min(r.width / cam.naturalWidth, r.height / cam.naturalHeight);
+  const ox = (r.width - cam.naturalWidth * scale) / 2, oy = (r.height - cam.naturalHeight * scale) / 2;
+  const px = (clientX - r.left - ox) / scale, py = (clientY - r.top - oy) / scale;
+  let best = null;
+  for (const p of people) {
+    const [cx, cy, w, h] = p.bbox;
+    // A little slack: boxes are from the last processed frame.
+    if (Math.abs(px - cx) <= w / 2 + 10 && Math.abs(py - cy) <= h / 2 + 10 && (!best || w * h < best.bbox[2] * best.bbox[3])) best = p;
+  }
+  return best;
+}
+$('camera-box').addEventListener('click', e => {
+  const p = personAt(e.clientX, e.clientY);
+  if (!p) { $('action-msg').className = ''; $('action-msg').textContent = 'No person there: click inside a box'; return; }
+  if (p.target) { $('action-msg').className = ''; $('action-msg').textContent = `Already following #${p.id}`; return; }
+  followPerson(p.id);
+});
+$('camera-box').addEventListener('mousemove', e => {
+  $('camera-box').style.cursor = personAt(e.clientX, e.clientY) ? 'pointer' : 'crosshair';
+});
+
+function drawCamera(s) {
+  const gm = fresh(s, 'gimbal') ? s.gimbal : null;
+  $('gimbal-ov').textContent = gm ? `Gimbal pitch ${fmt(gm.pitch, 0)}°  yaw ${gm.yaw >= 0 ? '+' : ''}${fmt(gm.yaw, 0)}°` : 'Gimbal: no report';
+  const r = s.rate || {};
+  $('rate-ov').textContent = `camera ${fmt(r.camera, 0)} Hz · detect ${fmt(r.tracks, 0)} Hz`;
+
+  const lock = $('lock-text');
+  lock.replaceChildren();
+  const m = fresh(s, 'mission') ? s.mission : null;
+  const t = fresh(s, 'tracks') ? s.tracks : null;
+  const b = document.createElement('b');
+  if (t && t.target_id >= 0) {
+    b.textContent = t.manual ? `Following #${t.target_id}, your choice` : `Camera locked on #${t.target_id}`;
+    lock.append(b, t.manual ? ' · GPS is ignored until you hand back' : ' · matched to the GPS');
+  } else if (m && m.target_valid) {
+    b.textContent = 'GPS only';
+    lock.append(b, ' · ' + (t ? t.status : 'no camera tracks'));
+  } else {
+    b.textContent = 'Target unknown';
+    lock.append(b, t ? ' · ' + t.status : ' · no GPS and no camera lock');
+  }
+  $('auto').hidden = !(t && t.manual);
+}
+
+// ------------------------------------------------------------- telemetry
+function setTile(id, value, level) {
+  $(id).textContent = value;
+  const tile = $(id).closest('.tile');
+  tile.classList.toggle('warn', level === 'warn');
+  tile.classList.toggle('bad', level === 'bad');
+}
+
+function drawTelemetry(s) {
+  const v = fresh(s, 'vehicle') ? s.vehicle : null;
+  $('t-alt').textContent = v ? fmt(Math.max(v.alt, 0), 1) : '–';
+  $('t-climb').textContent = v && Math.abs(v.climb) > 0.2 ? (v.climb > 0 ? `↑ ${fmt(v.climb, 1)}` : `↓ ${fmt(-v.climb, 1)}`) : '';
+  $('t-speed').textContent = v ? fmt(v.speed, 1) : '–';
+  $('t-heading').textContent = v && v.heading !== null ? `${String(Math.round(((v.heading * 180 / Math.PI) + 360) % 360)).padStart(3, '0')}°` : '–';
+  const bt = fresh(s, 'battery', 5) ? s.battery : null;
+  const pct = bt && bt.remaining !== null ? bt.remaining : null;
+  setTile('t-batt', pct !== null ? Math.round(pct * 100) + ' %' : '–',
+          pct === null ? null : (pct <= 0.3 || bt.warning >= 2) ? 'bad' : pct <= 0.45 || bt.warning === 1 ? 'warn' : null);
+  $('t-volt').textContent = bt && bt.voltage ? `· ${fmt(bt.voltage, 1)} V` : '';
+  setTile('t-left', bt && bt.time_left !== null ? clock(bt.time_left) : '–',
+          bt && bt.time_left !== null && bt.time_left < 180 ? 'bad' : null);
+  $('t-flight').textContent = s.flight && (s.flight.armed || s.flight.seconds) ? clock(s.flight.seconds) : '–';
+  const m = fresh(s, 'mission') ? s.mission : null;
+  $('t-dist').textContent = m && m.target_valid ? fmt(m.target_distance, 1) : '–';
+  $('t-home').textContent = v && m ? fmt(Math.hypot(v.n - m.home[0], v.e - m.home[1]), 0) : '–';
+
+  const line = $('gps-line');
+  line.replaceChildren();
+  const label = document.createElement('b');
+  label.textContent = "Person's GPS: ";
+  if (fresh(s, 'gps', 5)) {
+    line.append(label, `${s.gps.lat.toFixed(6)}, ${s.gps.lon.toFixed(6)} · ±${s.gps.accuracy.toFixed(0)} m · ${fmt(s.age.gps, 1)} s ago`);
+  } else {
+    line.append(label, s.age && s.age.gps !== undefined ? `no fix for ${Math.round(s.age.gps)} s` : 'waiting for a fix…');
+  }
+}
+
+// ---------------------------------------------------------------- health
+function chip(name, value, level, title) {
+  const c = html('span', { class: 'chip ' + (level || ''), title: title || '' });
+  c.append(html('span', { class: 'dot', 'aria-hidden': 'true' }), html('span', { class: 'name' }, name), html('b', {}, value));
+  return c;
+}
+
+function drawHealth(s) {
+  const box = $('health');
+  const r = s.rate || {};
+  const m = fresh(s, 'mission') ? s.mission : null;
+  const flying = m && FLYING.includes(m.state);
+  const chips = [];
+
+  if (!connected) chips.push(chip('Dashboard', 'reconnecting', 'bad'));
+  // PX4
+  if (!fresh(s, 'vehicle', 1)) chips.push(chip('PX4 link', s.age && s.age.vehicle !== undefined ? 'lost' : 'none', 'bad', 'No position from PX4 over uXRCE-DDS'));
+  else chips.push(chip('PX4 link', `${fmt(r.vehicle, 0)} Hz`, r.vehicle >= 20 ? 'ok' : 'warn', 'Local position rate from PX4'));
+  const px4 = fresh(s, 'px4') ? s.px4 : null;
+  if (px4) {
+    const offboardNeeded = m && AIRBORNE.includes(m.state);
+    const modeLevel = px4.failsafe ? 'bad' : offboardNeeded && px4.mode !== 'Offboard' ? 'bad' : 'ok';
+    chips.push(chip('Mode', (px4.failsafe ? 'FAILSAFE · ' : '') + px4.mode + (px4.armed ? ' · armed' : ' · disarmed'), modeLevel));
+    if (!px4.armed && !px4.preflight_ok) chips.push(chip('Preflight', 'checks failing', 'warn', 'PX4 pre-flight checks do not pass: see QGroundControl'));
+  }
+  // Mission controller
+  chips.push(m ? chip('Mission', 'running', 'ok') : chip('Mission', 'not running', 'bad', 'No /mission/state'));
+  // Camera, perception, depth
+  if (!fresh(s, 'camera', 1.5)) chips.push(chip('Camera', 'no frames', 'bad', 'No camera_info from the camera'));
+  else chips.push(chip('Camera', `${fmt(r.camera, 0)} Hz`, r.camera >= 10 ? 'ok' : 'warn'));
+  if (!fresh(s, 'tracks')) chips.push(chip('Detector', 'no output', flying ? 'bad' : 'warn', 'No /perception/tracks: perception is not running, or gets no camera frames or PX4 pose'));
+  else chips.push(chip('Detector', `${fmt(r.tracks, 0)} Hz`, r.tracks >= PERCEPTION_MIN_HZ ? 'ok' : 'warn', 'People detection rate'));
+  if (m) chips.push(m.depth_ok ? chip('Depth', 'mapping', 'ok', 'Depth frames are placed in the obstacle map')
+                               : chip('Depth', 'blind', flying ? 'bad' : 'warn', 'No depth frame placed for over 1 s: below rooftops the drone holds, and Go is refused'));
+  // Target
+  if (fresh(s, 'gps', 3)) chips.push(chip("Person's GPS", `${fmt(s.age.gps, 0)} s`, 'ok'));
+  else chips.push(chip("Person's GPS", s.age && s.age.gps !== undefined ? `${Math.round(s.age.gps)} s old` : 'none', flying ? 'bad' : 'warn'));
+  const t = fresh(s, 'tracks') ? s.tracks : null;
+  if (m) chips.push(m.target_visual ? chip('Target', t && t.manual ? 'camera (your pick)' : 'camera locked', 'ok')
+                   : m.target_valid ? chip('Target', 'GPS only', 'warn') : chip('Target', 'unknown', flying ? 'bad' : 'warn'));
+  box.replaceChildren(...chips);
+}
+
+// ---------------------------------------------------------------- header
+function drawHeader(s) {
+  const m = s.mission;
+  const live = connected && m && fresh(s, 'mission');
+  $('stage').textContent = live ? m.state : 'No mission controller';
+  $('reason').textContent = live ? m.message : connected ? 'Is the stack running?' : '';
+  const status = live ? STAGE_STATUS[m.state] || 'muted' : 'critical';
+  $('stage-dot').setAttribute('fill', `var(--${status})`);
+  const paused = live && m.paused;
+  $('paused-badge').classList.toggle('on', !!paused);
+  $('go').disabled = !(live && m.state === 'IDLE');
+  $('hold').disabled = !(live && AIRBORNE.includes(m.state));
+  $('hold').textContent = paused ? 'Resume' : 'Hold';
+  $('hold').setAttribute('aria-pressed', String(!!paused));
+  $('ret').disabled = !(live && AIRBORNE.includes(m.state));
+  $('land').disabled = !(live && FLYING.includes(m.state));
+  if ($('land').disabled && landArmed) resetLand();
+}
+
+function drawBanner(s) {
+  const b = $('banner');
+  const m = fresh(s, 'mission') ? s.mission : null;
+  const flying = m && FLYING.includes(m.state);
+  let text = '', warn = false;
+  if (!connected) text = 'Dashboard connection lost, retrying…';
+  else if (s.mission && !fresh(s, 'vehicle', 1)) text = 'No data from the drone: PX4 link is down';
+  else if (s.px4 && s.px4.failsafe) text = 'PX4 failsafe active: PX4 is flying the drone, the mission is not';
+  else if (flying && !m.depth_ok) text = 'Depth camera blind: holding position below rooftops';
+  else if (s.battery && s.battery.warning >= 2) text = 'Battery critical';
+  else if (flying && m.paused) { text = 'Holding on your command. Resume to carry on.'; warn = true; }
+  b.textContent = text;
+  b.className = text ? (warn ? 'on warn' : 'on') : '';
+}
+
+// -------------------------------------------------------------- settings
+const settings = { dirty: false };
+function bindSetting(rangeId, numId) {
+  const range = $(rangeId), num = $(numId);
+  range.addEventListener('input', () => { num.value = range.value; markDirty(); });
+  num.addEventListener('input', () => { range.value = num.value; markDirty(); });
+}
+function markDirty() {
+  settings.dirty = true;
+  $('set-apply').disabled = false;
+  $('set-reset').disabled = false;
+}
+bindSetting('dist-range', 'dist-num');
+bindSetting('alt-range', 'alt-num');
+function resetSettings() {
+  settings.dirty = false;
+  $('set-apply').disabled = true;
+  $('set-reset').disabled = true;
+  drawSettings(S, true);
+}
+$('set-reset').addEventListener('click', resetSettings);
+$('set-apply').addEventListener('click', async () => {
+  const d = Number($('dist-num').value), a = Number($('alt-num').value);
+  const ok = await command(`/api/settings?follow_distance=${d}&follow_alt=${a}`, 'Applying');
+  if (ok) resetSettings();
+});
+function drawSettings(s, force = false) {
+  const m = fresh(s, 'mission') ? s.mission : null;
+  $('settings-now').textContent = m && m.follow_distance !== null ? `Current: ${fmt(m.follow_distance, 1)} m away, ${fmt(m.follow_alt, 1)} m up` : 'Current: –';
+  if (!m || m.follow_distance === null) return;
+  if (settings.dirty && !force) return;  // don't overwrite what the operator is typing
+  for (const [r, n, v] of [['dist-range', 'dist-num', m.follow_distance], ['alt-range', 'alt-num', m.follow_alt]]) {
+    if (document.activeElement !== $(n) || force) { $(r).value = v; $(n).value = v; }
+  }
+}
+
+// ---------------------------------------------------------------- people
+function drawPeople(s) {
+  const box = $('people');
+  const people = fresh(s, 'tracks') ? s.tracks.people : [];
+  if (!people.length) {
+    box.replaceChildren(html('div', { class: 'empty' }, 'Nobody in view.'));
+    return;
+  }
+  const table = document.createElement('table');
+  table.innerHTML = '<thead><tr><th scope="col">Person</th><th scope="col" class="num">Speed</th>' +
+    '<th scope="col" class="num" title="Match against the person\'s GPS: lower is better">GPS match</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead>';
+  const tbody = document.createElement('tbody');
+  for (const p of [...people].sort((a, b) => b.target - a.target || a.id - b.id)) {
+    const tr = html('tr', p.target ? { class: 'is-target' } : {});
+    tr.append(html('td', {}, p.target ? `◆ Target #${p.id}` : `#${p.id}`),
+              html('td', { class: 'num' }, `${fmt(p.speed, 1)} m/s`),
+              html('td', { class: 'num' }, p.gps_score < 0 ? '–' : fmt(p.gps_score, 1)));
+    const act = html('td', { class: 'num' });
+    if (!p.target) {
+      const btn = html('button', { class: 'small', 'aria-label': `Follow person #${p.id}` }, 'Follow');
+      btn.addEventListener('click', () => followPerson(p.id));
+      act.append(btn);
+    }
+    tr.append(act);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  box.replaceChildren(table);
+}
+
 // ------------------------------------------------------- follow-distance chart
 const chart = { svg: $('chart'), samples: [], windowS: 120 };
 
 function pushDistance(s) {
   const now = Date.now() / 1000;
-  const m = s.mission;
+  const m = fresh(s, 'mission') ? s.mission : null;
   const following = m && m.target_valid && ['FOLLOW', 'ORBIT', 'ACQUIRE', 'LOST'].includes(m.state);
   chart.samples.push({ t: now, d: following ? m.target_distance : null });
   chart.samples = chart.samples.filter(p => now - p.t <= chart.windowS);
+  chart.follow = m && m.follow_distance ? m.follow_distance : 6;
 }
 
 function drawChart() {
   const svg = chart.svg;
-  const w = svg.clientWidth || 400, h = svg.clientHeight || 110;
+  const w = svg.clientWidth || 400, h = svg.clientHeight || 120;
   const pad = { l: 24, r: 8, t: 6, b: 16 };
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   svg.replaceChildren();
-  const maxD = 18;
+  const maxD = Math.max(18, Math.ceil(chart.follow * 2 / 6) * 6);
   const now = Date.now() / 1000;
   const X = t => pad.l + (1 - (now - t) / chart.windowS) * (w - pad.l - pad.r);
   const Y = d => pad.t + (1 - Math.min(d, maxD) / maxD) * (h - pad.t - pad.b);
-  for (const v of [0, 6, 12, 18]) {
+  for (let v = 0; v <= maxD; v += maxD / 3) {
     el('line', { x1: pad.l, x2: w - pad.r, y1: Y(v), y2: Y(v), stroke: v === 0 ? 'var(--axis)' : 'var(--grid)', 'stroke-width': 1 }, svg);
     const t = el('text', { x: pad.l - 4, y: Y(v) + 3, 'text-anchor': 'end', 'font-size': 10, fill: 'var(--muted)' }, svg);
-    t.textContent = v;
+    t.textContent = Math.round(v);
   }
-  el('line', { x1: pad.l, x2: w - pad.r, y1: Y(FOLLOW_M), y2: Y(FOLLOW_M), stroke: 'var(--ink-2)', 'stroke-width': 1, 'stroke-dasharray': '4 3' }, svg);
+  el('line', { x1: pad.l, x2: w - pad.r, y1: Y(chart.follow), y2: Y(chart.follow), stroke: 'var(--ink-2)', 'stroke-width': 1, 'stroke-dasharray': '4 3' }, svg);
   let d = '', pen = false;
   for (const p of chart.samples) {
     if (p.d === null) { pen = false; continue; }
@@ -407,7 +828,7 @@ function drawChart() {
     pen = true;
   }
   if (d) el('path', { d, fill: 'none', stroke: 'var(--drone)', 'stroke-width': 2, 'stroke-linejoin': 'round' }, svg);
-  chart.X = X; chart.Y = Y; chart.pad = pad; chart.w = w; chart.h = h;
+  chart.X = X; chart.Y = Y;
 }
 
 $('chart-wrap').addEventListener('mousemove', e => {
@@ -425,114 +846,63 @@ $('chart-wrap').addEventListener('mousemove', e => {
 });
 $('chart-wrap').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
 
-// ---------------------------------------------------------------- page state
-function fresh(s, key) { return s.age && s.age[key] !== undefined && s.age[key] < STALE_S; }
-
-function setBanner(text) {
-  const b = $('banner');
-  b.textContent = text || '';
-  b.className = text ? 'on' : '';
-}
-
-function drawHeader(s) {
-  const m = s.mission;
-  const live = m && fresh(s, 'mission');
-  $('stage').textContent = live ? m.state : 'No mission controller';
-  $('reason').textContent = live ? m.message : 'Is the simulation running?';
-  const status = live ? STAGE_STATUS[m.state] || 'muted' : 'critical';
-  $('stage-dot').setAttribute('fill', `var(--${status === 'muted' ? 'muted' : status})`);
-  $('go').disabled = !(live && m.state === 'IDLE');
-  $('ret').disabled = !(live && AIRBORNE.includes(m.state));
-}
-
-function drawTelemetry(s) {
-  const v = fresh(s, 'vehicle') ? s.vehicle : null;
-  $('t-alt').textContent = v ? fmt(Math.max(v.alt, 0), 1) : '–';
-  $('t-speed').textContent = v ? fmt(v.speed, 1) : '–';
-  $('t-batt').textContent = fresh(s, 'battery') ? Math.round(s.battery * 100) + ' %' : '–';
-  const m = fresh(s, 'mission') ? s.mission : null;
-  $('t-dist').textContent = m && m.target_valid ? fmt(m.target_distance, 1) : '–';
-
-  const source = $('source');
-  source.replaceChildren();
-  const b = document.createElement('b');
-  let detail = '';
-  if (!m || !m.target_valid) { b.textContent = 'Target unknown'; detail = ' · no position'; }
-  else if (m.target_visual) { b.textContent = 'Camera locked'; detail = ' · following by sight'; }
-  else { b.textContent = 'GPS only'; detail = ' · not confirmed by the camera'; }
-  source.append(b, detail);
-  if (fresh(s, 'tracks') && s.tracks.status) source.append(' · ' + s.tracks.status);
-
-  const line = $('gps-line');
-  line.replaceChildren();
-  const label = document.createElement('b');
-  label.textContent = "Person's GPS: ";
-  if (fresh(s, 'gps')) {
-    line.append(label, `${s.gps.lat.toFixed(6)}, ${s.gps.lon.toFixed(6)} · ±${s.gps.accuracy.toFixed(0)} m · ${fmt(s.age.gps, 1)} s ago`);
-  } else {
-    line.append(label, 'waiting for a fix…');
+// ------------------------------------------------------------- event log
+const LOG_MAX = 300;
+$('log-filter').addEventListener('click', e => {
+  const on = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+  e.currentTarget.setAttribute('aria-pressed', String(on));
+  $('log').classList.toggle('only-warn', on);
+});
+function appendLog(entries) {
+  if (!entries || !entries.length) return;
+  const list = $('log');
+  const atTop = list.scrollTop < 8;
+  for (const e of entries) {
+    const li = html('li', { class: e.level });
+    const t = new Date(e.t * 1000);
+    li.append(html('span', { class: 'time' }, t.toLocaleTimeString([], { hour12: false })),
+              html('span', { class: 'src' }, e.source),
+              html('span', { class: 'text' }, e.text));
+    list.prepend(li);  // newest first
   }
+  while (list.children.length > LOG_MAX) list.lastChild.remove();
+  if (atTop) list.scrollTop = 0;
 }
 
-function drawPeople(s) {
-  const box = $('people');
-  const people = fresh(s, 'tracks') ? s.tracks.people : [];
-  if (!people.length) {
-    box.replaceChildren();
-    const e = document.createElement('div');
-    e.className = 'empty';
-    e.textContent = 'Nobody in view.';
-    box.appendChild(e);
-    return;
-  }
-  const table = document.createElement('table');
-  table.innerHTML = '<thead><tr><th scope="col">Person</th><th scope="col" class="num">Speed (m/s)</th>' +
-    '<th scope="col" class="num">GPS match</th></tr></thead>';
-  const tbody = document.createElement('tbody');
-  for (const p of [...people].sort((a, b) => b.target - a.target || a.id - b.id)) {
-    const tr = document.createElement('tr');
-    const name = document.createElement('td');
-    name.textContent = p.target ? `◆ Target (#${p.id})` : `#${p.id}`;
-    const speed = document.createElement('td');
-    speed.className = 'num';
-    speed.textContent = fmt(p.speed, 1);
-    const gps = document.createElement('td');
-    gps.className = 'num';
-    gps.textContent = p.gps_score < 0 ? '–' : fmt(p.gps_score, 1);
-    tr.append(name, speed, gps);
-    tbody.appendChild(tr);
-  }
-  table.appendChild(tbody);
-  box.replaceChildren(table);
-}
-
+// ---------------------------------------------------------------- render
 function render(s) {
+  S = s;
+  connected = true;
+  $('sim-tools').hidden = !s.obstacles;  // only the simulator publishes /sim/obstacles
+  appendLog(s.log);
   drawHeader(s);
+  drawHealth(s);
+  drawBanner(s);
+  drawCamera(s);
   drawTelemetry(s);
+  drawSettings(s);
   drawPeople(s);
   drawMap(s);
   pushDistance(s);
   drawChart();
-  if (s.mission && !fresh(s, 'vehicle')) setBanner('No data from the drone: PX4 link is down');
-  else setBanner('');
 }
 
-// -------------------------------------------------------------- connections
-const cam = $('camera');
-cam.addEventListener('load', () => { $('camera-empty').style.display = 'none'; });
-cam.addEventListener('error', () => { $('camera-empty').style.display = 'flex'; });
-// An endless stream would otherwise hold the page in "loading" forever.
-window.addEventListener('load', () => { cam.src = '/camera.mjpg'; });
+fetch('/api/map').then(r => r.json()).then(m => { drawBase(m); if (S.age) drawMap(S); })
+  .catch(() => { $('banner').textContent = 'Could not load the map'; $('banner').className = 'on'; });
 
-fetch('/api/map').then(r => r.json()).then(drawBase).catch(() => setBanner('Could not load the map'));
-
-const events = new EventSource('/api/events');
-events.onmessage = e => render(JSON.parse(e.data));
-events.onerror = () => {
-  setBanner('Dashboard connection lost, retrying…');
-  $('go').disabled = true;
-  $('ret').disabled = true;
-};
+let events = null;
+function connect() {
+  events = new EventSource('/api/events');
+  events.onmessage = e => render(JSON.parse(e.data));
+  events.onerror = () => {
+    connected = false;
+    // A new connection replays the server's log: start the list again.
+    $('log').replaceChildren();
+    drawHeader(S); drawHealth(S); drawBanner(S);
+    $('go').disabled = $('hold').disabled = $('ret').disabled = $('land').disabled = true;
+  };
+}
+connect();
 </script>
 </body>
 </html>

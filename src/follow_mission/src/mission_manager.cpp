@@ -55,6 +55,12 @@
  *                                        camera has added to the map, one point per column
  * Services:
  *   /mission/start, /mission/return      std_srvs/Trigger
+ *   /mission/land                        std_srvs/Trigger: land where it is now (PX4 auto-land)
+ *   /mission/hold                        std_srvs/SetBool: true holds position (the camera keeps
+ *                                        watching the target), false carries on where it left off
+ *
+ * follow_distance_m and follow_alt_m can be changed in flight (ros2 param set,
+ * or the dashboard); values outside kFollowDist / kFollowAlt are refused.
  */
 
 #include <array>
@@ -84,6 +90,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/empty.hpp>
+#include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
 #include "follow_mission/camera_model.hpp"
@@ -110,6 +117,8 @@ constexpr double kEscape = 4.0;           // m: may start inside occupied space,
 constexpr double kMinPathSpeed = 1.5;     // m/s: floor when slowing for corners, so a path always finishes
 constexpr double kMaxPoseAge = 0.5;       // s: newest pose data may lag a depth frame by at most this
 constexpr double kPx4SameClock = 0.1;     // s: PX4 stamps within this of their arrival are taken as they are
+constexpr double kFollowDist[2] = {3.0, 25.0};  // m: limits for follow_distance_m changed in flight
+constexpr double kFollowAlt[2] = {3.0, 40.0};   // m: limits for follow_alt_m changed in flight
 
 const char *state_name(uint8_t s) {
   switch (s) {
@@ -302,6 +311,14 @@ class MissionManager : public rclcpp::Node {
     return_srv_ = create_service<std_srvs::srv::Trigger>(
         "/mission/return", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
                                   std_srvs::srv::Trigger::Response::SharedPtr res) { on_return(res); });
+    land_srv_ = create_service<std_srvs::srv::Trigger>(
+        "/mission/land", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
+                                std_srvs::srv::Trigger::Response::SharedPtr res) { on_land(res); });
+    hold_srv_ = create_service<std_srvs::srv::SetBool>(
+        "/mission/hold", [this](const std_srvs::srv::SetBool::Request::SharedPtr req,
+                                std_srvs::srv::SetBool::Response::SharedPtr res) { on_hold(req->data, res); });
+    param_cb_ = add_on_set_parameters_callback(
+        [this](const std::vector<rclcpp::Parameter> &ps) { return on_set_parameters(ps); });
 
     tick_timer_ = create_wall_timer(50ms, [this]() { tick(); });
     state_timer_ = create_wall_timer(100ms, [this]() { publish_state(); });
@@ -365,12 +382,85 @@ class MissionManager : public rclcpp::Node {
       res->message = std::string("nothing to return from (") + state_name(state_) + ")";
     } else {
       clear_path();
+      paused_ = false;
       return_phase_ = ReturnPhase::kToCheckPoint;
       transition(MissionState::RETURN, "return requested");
       res->success = true;
       res->message = "returning home";
     }
     RCLCPP_INFO(get_logger(), "return: %s", res->message.c_str());
+  }
+
+  void on_land(std_srvs::srv::Trigger::Response::SharedPtr res) {
+    if (state_ == MissionState::IDLE || state_ == MissionState::LANDING) {
+      res->success = false;
+      res->message = std::string("not flying (") + state_name(state_) + ")";
+    } else {
+      land_pub_->publish(std_msgs::msg::Empty());
+      clear_path();
+      paused_ = false;
+      transition(MissionState::LANDING, "operator: land here");
+      res->success = true;
+      res->message = "landing where it is";
+    }
+    RCLCPP_INFO(get_logger(), "land: %s", res->message.c_str());
+  }
+
+  void on_hold(bool hold, std_srvs::srv::SetBool::Response::SharedPtr res) {
+    if (hold && !airborne_state()) {
+      res->success = false;
+      res->message = std::string("nothing to hold (") + state_name(state_) + ")";
+    } else if (hold) {
+      if (!paused_) {
+        paused_ = true;
+        paused_at_ = now();
+        hold_point_ = ref_.pos();
+        clear_path();
+        message_ = "operator: holding position";
+        RCLCPP_INFO(get_logger(), "hold: holding at (%.1f, %.1f, alt %.1f)", hold_point_.x, hold_point_.y,
+                    -hold_point_.z);
+      }
+      res->success = true;
+      res->message = "holding position";
+    } else if (!paused_) {
+      res->success = false;
+      res->message = "not holding";
+    } else {
+      // The state's timers (lost, acquire) do not run while held.
+      state_since_ = state_since_ + (now() - paused_at_);
+      paused_ = false;
+      message_ = "operator: resumed";
+      RCLCPP_INFO(get_logger(), "hold: resumed %s", state_name(state_));
+      res->success = true;
+      res->message = std::string("resumed ") + state_name(state_);
+    }
+  }
+
+  rcl_interfaces::msg::SetParametersResult on_set_parameters(const std::vector<rclcpp::Parameter> &ps) {
+    rcl_interfaces::msg::SetParametersResult r;
+    r.successful = true;
+    // Check them all first: a refused batch changes nothing.
+    for (const auto &p : ps) {
+      const double *lim = p.get_name() == "follow_distance_m" ? kFollowDist
+                          : p.get_name() == "follow_alt_m"    ? kFollowAlt
+                                                              : nullptr;
+      if (!lim) continue;
+      if (p.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE) {
+        r.successful = false;
+        r.reason = p.get_name() + " must be a number with a decimal point";
+      } else if (p.as_double() < lim[0] || p.as_double() > lim[1]) {
+        r.successful = false;
+        r.reason = p.get_name() + " must be " + std::to_string(int(lim[0])) + "-" + std::to_string(int(lim[1])) + " m";
+      }
+    }
+    if (!r.successful) return r;
+    for (const auto &p : ps) {
+      if (p.get_name() == "follow_distance_m") follow_dist_ = p.as_double();
+      if (p.get_name() == "follow_alt_m") follow_alt_ = p.as_double();
+      if (p.get_name() == "follow_distance_m" || p.get_name() == "follow_alt_m")
+        RCLCPP_INFO(get_logger(), "%s set to %.1f m", p.get_name().c_str(), p.as_double());
+    }
+    return r;
   }
 
   // ------------------------------------------------------------------- tick
@@ -392,6 +482,7 @@ class MissionManager : public rclcpp::Node {
 
     if (airborne_state() && state_ != MissionState::RETURN && battery_ >= 0.0 && battery_ <= battery_return_) {
       clear_path();
+      paused_ = false;
       return_phase_ = ReturnPhase::kToCheckPoint;
       transition(MissionState::RETURN, "battery low (" + std::to_string(int(battery_ * 100)) + " %), returning home");
     }
@@ -402,6 +493,11 @@ class MissionManager : public rclcpp::Node {
     bool face_travel = false;
     ref_.set_v_max(max_speed_);
 
+    if (paused_) {
+      // Operator hold: stay put, keep facing the target; the state machine waits.
+      goal = hold_point_;
+      yaw_goal = tgt_ok ? fm::bearing(veh_, target_) : yaw_sp_;
+    } else
     switch (state_) {
       case MissionState::IDLE:
         return;  // no setpoints: control_node stays idle
@@ -835,15 +931,17 @@ class MissionManager : public rclcpp::Node {
   /** No depth frame placed recently (always false with use_depth_camera off). */
   bool depth_blind() const { return use_depth_ && steady_now() - last_depth_ok_ > depth_timeout_; }
 
-  bool airborne_state() const {
-    return state_ != MissionState::IDLE && state_ != MissionState::LANDING && state_ != MissionState::TAKEOFF;
+  static bool airborne_state_value(uint8_t s) {
+    return s != MissionState::IDLE && s != MissionState::LANDING && s != MissionState::TAKEOFF;
   }
+  bool airborne_state() const { return airborne_state_value(state_); }
 
   double since_transition() const { return (now() - state_since_).seconds(); }
 
   void transition(uint8_t s, const std::string &why) {
     RCLCPP_INFO(get_logger(), "%s -> %s: %s", state_name(state_), state_name(s), why.c_str());
     if (s == MissionState::IDLE) offboard_seen_ = false;
+    if (!airborne_state_value(s)) paused_ = false;
     state_ = s;
     state_since_ = now();
     message_ = why;
@@ -936,6 +1034,11 @@ class MissionManager : public rclcpp::Node {
     m.setpoint_yaw = float(yaw_sp_);
     m.path_points = uint16_t(follower_.path().size());
     m.path_remaining_m = float(follower_.remaining(ref_.pos()));
+    m.paused = paused_;
+    m.follow_distance_m = float(follow_dist_);
+    m.follow_alt_m = float(follow_alt_);
+    m.depth_ok = !depth_blind();
+    m.home_position = {float(home_.x), float(home_.y)};
     m.message = message_;
     state_pub_->publish(m);
   }
@@ -996,6 +1099,9 @@ class MissionManager : public rclcpp::Node {
   fm::Vec3 takeoff_xy_{}, lost_hold_{}, search_center_{};
   double yaw_sp_{0}, orbit_angle_{0}, orbit_dir_{1}, search_angle_{0};
   unsigned gimbal_ticks_{0};
+  bool paused_{false};
+  rclcpp::Time paused_at_{0, 0, RCL_ROS_TIME};
+  fm::Vec3 hold_point_{};
 
   enum class ReturnPhase { kToCheckPoint, kCheckingPad, kToPad };
   ReturnPhase return_phase_{ReturnPhase::kToCheckPoint};
@@ -1021,7 +1127,9 @@ class MissionManager : public rclcpp::Node {
   rclcpp::Publisher<MissionState>::SharedPtr state_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr sensed_pub_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_srv_, return_srv_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_srv_, return_srv_, land_srv_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr hold_srv_;
+  OnSetParametersCallbackHandle::SharedPtr param_cb_;
   rclcpp::TimerBase::SharedPtr tick_timer_, state_timer_, gimbal_timer_, sensed_timer_;
 };
 

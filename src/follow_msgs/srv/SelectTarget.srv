@@ -1,0 +1,7 @@
+# Operator target choice for perception_node (/perception/select_target).
+# track_id >= 0: follow that camera track, overriding the GPS match.
+# track_id = -1: back to automatic selection from the person's GPS.
+int32 track_id
+---
+bool success
+string message

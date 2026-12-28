@@ -3,7 +3,7 @@
 <package format="3">
   <name>follow_dashboard</name>
   <version>0.1.0</version>
-  <description>Localhost web dashboard for the human-follow drone: live state, telemetry, map, camera, Go / Return</description>
+  <description>Localhost web dashboard for the human-follow drone: command center: live state, health, event log, map, camera, mission control</description>
   <maintainer email="bhavarthkokane257@gmail.com">bhavarth</maintainer>
   <license>BSD-3-Clause</license>
 
@@ -13,6 +13,7 @@
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>px4_msgs</exec_depend>
   <exec_depend>follow_msgs</exec_depend>
   <exec_depend>python3-opencv</exec_depend>

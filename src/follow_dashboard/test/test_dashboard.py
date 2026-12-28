@@ -1,6 +1,9 @@
 import os
 
-from follow_dashboard.dashboard_node import gps_to_ned, is_same_origin, load_map, obstacle_count
+import math
+
+from follow_dashboard.dashboard_node import (EventLog, RateMeter, finite, gps_to_ned, is_same_origin, load_map,
+                                             nav_state_name, obstacle_count, quat_pitch_yaw_deg, query_number)
 
 CITY_MAP = os.path.join(os.path.dirname(__file__), '..', '..', 'follow_sim', 'config', 'city_map.yaml')
 
@@ -55,3 +58,57 @@ def test_no_map_gives_just_the_pad():
     m = load_map('')
     assert m['buildings'] == [] and m['origin'] is None
     assert m['pad']['n'] == 0.0 and m['pad']['e'] == 0.0
+
+
+def test_query_numbers_are_parsed_and_checked():
+    assert query_number('follow_distance=8.5', 'follow_distance') == 8.5
+    assert query_number('id=-1', 'id', int) == -1
+    assert query_number('', 'id', int) is None
+    assert query_number('follow_alt=nan', 'follow_alt') is None
+    assert query_number('follow_alt=inf', 'follow_alt') is None
+    assert query_number('id=3.5', 'id', int) is None
+
+
+def test_nan_becomes_none_for_json():
+    assert finite(float('nan')) is None
+    assert finite(None) is None
+    assert finite(12.345, 1) == 12.3
+
+
+def test_rate_counts_the_last_window():
+    r = RateMeter(window=2.0)
+    for i in range(40):
+        r.tick(i * 0.1)            # 10 Hz for 4 s
+    assert abs(r.rate(3.9) - 10.0) < 0.6
+    assert r.rate(10.0) == 0.0     # gone quiet
+
+
+def test_log_returns_only_new_entries():
+    log = EventLog(size=3)
+    for i in range(5):
+        log.add('info', 'x', f'event {i}', now=float(i))
+    assert [e['text'] for e in log.since(0)] == ['event 2', 'event 3', 'event 4']  # oldest dropped
+    assert [e['text'] for e in log.since(4)] == ['event 4']
+
+
+def test_log_dedupes_a_repeating_warning_even_when_its_numbers_change():
+    log = EventLog()
+    log.add('warn', 'mission', 'depth camera blind for 1.2 s: holding', now=0.0, dedupe=True)
+    log.add('warn', 'mission', 'depth camera blind for 3.4 s: holding', now=2.0, dedupe=True)
+    assert len(log.since(0)) == 1
+    log.add('warn', 'mission', 'depth camera blind for 15.0 s: holding', now=12.0, dedupe=True)
+    assert len(log.since(0)) == 2
+
+
+def test_gimbal_quaternion_to_pitch_and_yaw():
+    # yaw 90 deg then pitch -30 deg (down), ZYX order
+    cy, sy = math.cos(math.radians(45)), math.sin(math.radians(45))
+    cp, sp = math.cos(math.radians(-15)), math.sin(math.radians(-15))
+    q = (cy * cp, -sy * sp, cy * sp, sy * cp)
+    pitch, yaw = quat_pitch_yaw_deg(q)
+    assert abs(pitch + 30.0) < 1e-6 and abs(yaw - 90.0) < 1e-6
+
+
+def test_flight_mode_names():
+    assert nav_state_name(14) == 'Offboard'
+    assert nav_state_name(99) == 'mode 99'
