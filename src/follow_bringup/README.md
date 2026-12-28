@@ -118,23 +118,54 @@ ros2 launch follow_bringup hw.launch.py fcu:=none camera:=none \
 
 `tools/check_obstacles.py` passes this way: depth camera only, no map, home missed and taken from the take-off point.
 
-## On the drone, props off
+## On the drone, props off (the bench test)
 
-1. **Links:** check that data arrives from PX4, the RealSense and the gimbal:
-   - `ros2 topic hz /fmu/out/vehicle_local_position_v1`
-   - `/follow/rs/color/image_raw` and `/follow/rs/aligned_depth_to_color/image_raw`
-   - `/fmu/out/gimbal_device_attitude_status`
+`tools/check_bench.py` checks the whole drone on the bench, item by item, with PASS, FAIL or WARN and the likely cause. It never arms and never calls `/mission/start`. It reads topic names, the camera offset and the gimbal frame from the same params file the stack uses.
 
-   Each subscriber also warns, with the reason, when it drops frames.
-2. **`camera_offset_frd`:** measure from the Pixhawk to the camera's optical centre, with the gimbal level.
-3. **`gimbal_yaw_in_vehicle_frame`:** lock the gimbal yaw and turn the drone by hand. If the quaternion in `gimbal_device_attitude_status` keeps its yaw, the gimbal reports in the earth frame (`false`); if its yaw follows the drone, set `true`.
-4. **Pose chain:** run `depth_cloud` and RViz (commands in `hw.yaml`). Point the camera at a wall, then turn and tilt the drone and the gimbal. The wall in the cloud must stay still. If it swings, the offset or the gimbal frame is wrong.
-5. **Start checks:** `/mission/start` must refuse with a reason when there is:
-   - no local position
-   - no target GPS
-   - no depth being mapped
-   - low battery
-6. **Blind camera:** unplug the RealSense with the mission idle. `/mission/start` must refuse with "no depth frames being mapped". The in-flight hold ("depth camera blind ... holding") has been exercised in simulation only.
+**Setup:** props off, drone disarmed, PX4 powered, RealSense and gimbal connected. Then:
+
+```bash
+ros2 launch follow_bringup hw.launch.py                # on the Jetson
+python3 tools/check_bench.py --indoor                  # second terminal; drop --indoor outside with GPS
+python3 tools/check_bench.py --indoor --gimbal         # then the active part, which moves the gimbal
+```
+
+**Passive checks**, which only listen:
+
+| Area | What it checks |
+|---|---|
+| PX4 link | Position and attitude rates; time sync between PX4 and the Jetson (median and 95th percentile); position validity and the GPS reference; disarmed; PX4 pre-flight checks; battery; home |
+| Camera | Colour and depth rates, encodings and sizes; depth aligned to colour; depth coverage (lens covered or IR emitter off shows here); camera latency against perception's `pipeline_latency_s`, with the value to set |
+| Gimbal | Attitude reports and a valid quaternion |
+| Stack | Nodes up, mission state, and perception's real frame rate and processing time. This is the number that shows whether the Jetson keeps up, and whether it needs TensorRT |
+
+**`--gimbal`** moves the gimbal, and only the gimbal. It refuses if the drone is armed or a mission is running.
+
+- **Response:** steps the pitch through 0, -20, -40 and -65°, and checks each step settles within 3°. A gimbal that hits the target instantly and exactly is flagged: it is echoing the command instead of measuring, which is open loop.
+- **`gimbal_yaw_in_vehicle_frame`:** works out which frame the gimbal reports yaw in, and tells you if the params are wrong. If the drone faces within 15° of north it can't tell; turn the drone and rerun.
+- **Pose chain:** finds one flat surface in the depth images and checks two things:
+  - It **stays put** between pitches, within 5 cm. If not, the intrinsics, depth scale or gimbal reports are wrong.
+  - It is **level or plumb**, within 3°. If not, the gimbal or IMU attitude, or the mount, is off.
+
+  It then prints the surface's distance from the Pixhawk. Compare that with a tape measure: a difference means `camera_offset_frd` or the depth scale is wrong.
+
+  **The pose chain needs a usable target:** a flat wall 1–3 m ahead, or the drone on a stand 0.6–1 m above a flat floor. Standing on the floor, the camera is too low: the floor is either closer than the RealSense's minimum range (about 0.3 m for the D435, 0.5 m for the D455) or seen at a grazing angle. The check then warns rather than passing.
+
+**Then by hand:**
+
+1. **`camera_offset_frd`:** measure from the Pixhawk to the camera's optical centre with the gimbal at about -15°, the cruise angle. The stack treats this offset as fixed. The real optical centre swings a few centimetres around the gimbal's pitch axis, which is well inside the 4 m obstacle margin.
+2. **Start refusals:** `/mission/start` must refuse, with a reason, when there is no local position, no target GPS, no depth being mapped, or low battery. Only call it while one of those is true: with everything ready, it arms and takes off.
+3. **Blind camera:** unplug the RealSense with the mission idle. `/mission/start` must refuse with "no depth frames being mapped". The in-flight hold ("depth camera blind ... holding") has been exercised in simulation only.
+
+**Against PX4 SITL** (see above), with the sim params. A wall placed 1.7 m ahead gave these results:
+
+- Every item passes except perception: about 9 Hz against 12 on this PC, because detection takes about 80 ms a frame.
+- The wall stays put to 1.1 cm and is plumb to 0.5°.
+- It was measured at 1.71 m.
+
+```bash
+python3 tools/check_bench.py --params $(ros2 pkg prefix follow_bringup)/share/follow_bringup/config/sim.yaml --gimbal
+```
 
 ## First flights
 
